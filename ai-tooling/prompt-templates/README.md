@@ -9,6 +9,7 @@ any AI coding tool on any machine.
 
 | Template | What it does |
 |----------|--------------|
+| [`universal-ai-tooling-setup-prompt.md`](./universal-ai-tooling-setup-prompt.md) | **NEW** — Analyzes any project (new or existing) and generates optimal AI tooling configs for **ALL major tools**: Copilot, Cursor, Claude Code, Devin, Opencode, Windsurf, Continue, Codex, VS Code, JetBrains AI, Cody, Tabnine. Sets up skills, agents, credit/token optimization, ADRs — works cross-tool |
 | [`local-ai-coding-setup-prompt.md`](./local-ai-coding-setup-prompt.md) | Agent profiles your hardware itself and designs the best **fully local** AI coding setup — Ollama/LM Studio models, quantisation, VRAM/RAM budget, autocomplete + agentic configs |
 
 ---
@@ -16,7 +17,14 @@ any AI coding tool on any machine.
 ## Quick Start
 
 ```bash
-# Run any template with ANY tool — the agent does the machine inspection itself
+# Universal AI Tooling Setup (NEW — works on ANY project)
+opencode run "$(cat ~/dotfiles-kathirr007/ai-tooling/prompt-templates/universal-ai-tooling-setup-prompt.md)"
+claude   -p "$(cat ~/dotfiles-kathirr007/ai-tooling/prompt-templates/universal-ai-tooling-setup-prompt.md)"
+cursor   -p "$(cat ~/dotfiles-kathirr007/ai-tooling/prompt-templates/universal-ai-tooling-setup-prompt.md)"
+copilot  -p "$(cat ~/dotfiles-kathirr007/ai-tooling/prompt-templates/universal-ai-tooling-setup-prompt.md)"
+kiro run   "$(cat ~/dotfiles-kathirr007/ai-tooling/prompt-templates/universal-ai-tooling-setup-prompt.md)"
+
+# Local AI Coding Setup (hardware profiling for local models)
 opencode run "$(cat ~/dotfiles-kathirr007/ai-tooling/prompt-templates/local-ai-coding-setup-prompt.md)"
 claude   -p "$(cat ~/dotfiles-kathirr007/ai-tooling/prompt-templates/local-ai-coding-setup-prompt.md)"
 kiro run   "$(cat ~/dotfiles-kathirr007/ai-tooling/prompt-templates/local-ai-coding-setup-prompt.md)"
@@ -54,8 +62,9 @@ kiro run   "$(cat ~/dotfiles-kathirr007/ai-tooling/prompt-templates/local-ai-cod
 
 ```
 ai-tooling/prompt-templates/
-├── README.md                                # This file
-└── local-ai-coding-setup-prompt.md          # 🎯 MAIN PROMPT (copy-paste this)
+├── README.md                                      # This file
+├── universal-ai-tooling-setup-prompt.md          # 🎯 NEW: Universal AI tooling setup (cross-tool)
+└── local-ai-coding-setup-prompt.md               # Local AI coding setup (hardware profiling)
 ```
 
 ---
