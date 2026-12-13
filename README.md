@@ -27,7 +27,7 @@ pre-commit install
 python -m pre_commit install
 ```
 
-- Verification: On successful execution we should be able to see the file named `pre-commit` created in the path `.git\hooks` (The folder is usually hidden by default).
+- Verification: On successful execution we should be able to see the file named `pre-commit` created in the path `.git/hooks` (The folder is usually hidden by default).
 
 ### Talisman installation pre-commit hook
 
@@ -37,7 +37,7 @@ python -m pre_commit install
 winget install --id Thoughtworks.talisman
 ```
 
-- On Linux:
+- On Linux/macOS:
 
 ```
 Look at ./run_talisman.sh to comprehend the install steps and install talisman as a git hook for this local repository by running the script.
@@ -55,7 +55,7 @@ This repo manages OpenCode configuration (MCP servers, skills, web search fallba
 ### Repository Structure
 
 ```
-J:\Development\dotfiles-kathirr007/
+<repo-root>/
 ├── .chezmoirc.toml              # chezmoi config
 ├── .chezmoiignore               # Ignore patterns (secrets/ excluded)
 ├── age-keys/
@@ -72,31 +72,62 @@ J:\Development\dotfiles-kathirr007/
 │   └── ...
 ├── agents/skills/               # 18 OpenCode skills
 ├── scripts/
-│   ├── setup-opencode-k-drive.ps1  # K: drive setup script
-│   └── setup-opencode-k-drive.bat
+│   ├── setup-opencode-secondary.ps1  # Secondary Windows drive setup
+│   └── setup-opencode-secondary.sh   # Linux/macOS secondary setup
 ├── .config/age/                 # Local only (gitignored)
 │   ├── identity.age             # Private key (decrypts secrets) — COPY TO NEW MACHINES
 │   └── recipient.age            # Public key (encrypts secrets)
 └── ...
 ```
 
+> **Note:** Replace `<repo-root>` with the actual path where you cloned this repository (e.g., `~/Development/dotfiles`, `/home/user/dotfiles`, `C:\Users\you\Development\dotfiles`).
+
 ### Prerequisites (per machine)
 
+**Windows:**
 ```powershell
 winget install --id twpayne.chezmoi --id FiloSottile.age
 ```
 
+**Linux (Debian/Ubuntu):**
+```bash
+sudo apt update && sudo apt install -y chezmoi age
+# Or via snap: sudo snap install chezmoi --classic
+```
+
+**Linux (Arch):**
+```bash
+sudo pacman -S chezmoi age
+```
+
+**Linux (Fedora):**
+```bash
+sudo dnf install chezmoi age
+```
+
+**macOS:**
+```bash
+brew install chezmoi age
+```
+
 ### 1️⃣ New Machine Setup
 
-```powershell
+```bash
 # A. Copy private age key (REQUIRED - decrypts secrets)
-New-Item -ItemType Directory -Path "$env:USERPROFILE\.config\age" -Force
+mkdir -p ~/.config/age
 # Copy from your main machine or password manager:
-Copy-Item "<source>\identity.age" "$env:USERPROFILE\.config\age\identity.age"
+cp <source>/identity.age ~/.config/age/identity.age
+# Windows PowerShell alternative:
+# New-Item -ItemType Directory -Path "$env:USERPROFILE\.config\age" -Force
+# Copy-Item "<source>\identity.age" "$env:USERPROFILE\.config\age\identity.age"
 
 # B. Initialize & apply
-chezmoi init --source "J:\Development\dotfiles-kathirr007" --destination "$env:USERPROFILE" --apply=false
-chezmoi apply --source "J:\Development\dotfiles-kathirr007" --destination "$env:USERPROFILE" -v
+# Replace <repo-root> with your actual repo path
+chezmoi init --source "<repo-root>" --destination "$HOME" --apply=false
+chezmoi apply --source "<repo-root>" --destination "$HOME" -v
+# Windows PowerShell:
+# chezmoi init --source "<repo-root>" --destination "$env:USERPROFILE" --apply=false
+# chezmoi apply --source "<repo-root>" --destination "$env:USERPROFILE" -v
 
 # C. Verify
 opencode mcp list
@@ -108,7 +139,7 @@ opencode mcp list
 ### 2️⃣ When You Change Something (any machine)
 
 ```bash
-cd J:\Development\dotfiles-kathirr007
+cd <repo-root>
 
 # 1. See what changed
 chezmoi diff
@@ -118,9 +149,12 @@ chezmoi edit ~/.config/opencode/opencode.json   # edits dot_config/opencode/open
 
 # 3. Rotate secrets (if needed)
 #    Edit plaintext secret:
-#    notepad dot_config/opencode/secrets/exa-api-key
+#    Linux/macOS: $EDITOR dot_config/opencode/secrets/exa-api-key
+#    Windows:     notepad dot_config/opencode/secrets/exa-api-key
 #    Re-encrypt:
 age -r $(cat ~/.config/age/recipient.age) -o dot_config/opencode/secrets/exa-api-key.age dot_config/opencode/secrets/exa-api-key
+# Windows PowerShell:
+# age -r (cat ~/.config/age/recipient.age) -o dot_config/opencode/secrets/exa-api-key.age dot_config/opencode/secrets/exa-api-key
 
 # 4. Add new files if any
 chezmoi add <new-file-path>
@@ -166,16 +200,24 @@ chezmoi update
 
 **Store `identity.age` in your password manager (Bitwarden/1Password) for easy new-machine setup.**
 
-### 7️⃣ K: Drive Quick Setup
+### 7️⃣ Secondary Machine/Drive Quick Setup
 
-```powershell
-# Run on K: drive Windows:
-.\J:\Development\dotfiles-kathirr007\scripts\setup-opencode-k-drive.ps1
+```bash
+# Linux/macOS secondary drive/partition:
+chezmoi init --source "<repo-root>" --destination "/mnt/secondary/home/user" --apply=false
+chezmoi apply --source "<repo-root>" --destination "/mnt/secondary/home/user" -v
 
-# Or manual:
-chezmoi init --source "J:\Development\dotfiles-kathirr007" --destination "K:\Users\Admin" --apply=false
-chezmoi apply --source "J:\Development\dotfiles-kathirr007" --destination "K:\Users\Admin" -v
+# Windows secondary drive (e.g., K:):
+# PowerShell:
+chezmoi init --source "<repo-root>" --destination "K:\Users\Admin" --apply=false
+chezmoi apply --source "<repo-root>" --destination "K:\Users\Admin" -v
+
+# Or use the helper scripts:
+# Windows: .\scripts\setup-opencode-secondary.ps1
+# Linux/macOS: ./scripts/setup-opencode-secondary.sh
 ```
+
+> **Note:** Replace `<repo-root>` with your actual repo path and adjust the destination path for your secondary machine/drive.
 
 ### Troubleshooting
 
@@ -188,5 +230,5 @@ chezmoi apply --source "J:\Development\dotfiles-kathirr007" --destination "K:\Us
 
 ### Scripts
 
-- `scripts/setup-opencode-k-drive.ps1` — Full K: drive setup with verification
-- `scripts/setup-opencode-k-drive.bat` — Batch wrapper
+- `scripts/setup-opencode-secondary.ps1` — Windows secondary drive setup with verification
+- `scripts/setup-opencode-secondary.sh` — Linux/macOS secondary setup
