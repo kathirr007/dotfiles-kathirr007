@@ -72,6 +72,8 @@ This repo manages OpenCode configuration (MCP servers, skills, web search fallba
 │   └── ...
 ├── agents/skills/               # 18 OpenCode skills
 ├── scripts/
+│   ├── bootstrap.sh              # Universal bootstrap (Linux/macOS)
+│   ├── bootstrap.ps1             # Universal bootstrap (Windows)
 │   ├── setup-opencode-secondary.ps1  # Secondary Windows drive setup
 │   └── setup-opencode-secondary.sh   # Linux/macOS secondary setup
 ├── .config/age/                 # Local only (gitignored)
@@ -230,5 +232,29 @@ chezmoi apply --source "<repo-root>" --destination "K:\Users\Admin" -v
 
 ### Scripts
 
+- `scripts/bootstrap.sh` — **Universal bootstrap (Linux/macOS)** — clones repo, installs prerequisites, provisions age key, applies config
+- `scripts/bootstrap.ps1` — **Universal bootstrap (Windows)** — same as above for Windows
 - `scripts/setup-opencode-secondary.ps1` — Windows secondary drive setup with verification
 - `scripts/setup-opencode-secondary.sh` — Linux/macOS secondary setup
+
+### 8️⃣ One-Command Bootstrap (Easiest)
+
+**Linux/macOS:**
+```bash
+curl -fsSL https://raw.githubusercontent.com/kathirr007/dotfiles-kathirr007/main/scripts/bootstrap.sh | bash
+```
+
+**Windows PowerShell:**
+```powershell
+irm https://raw.githubusercontent.com/kathirr007/dotfiles-kathirr007/main/scripts/bootstrap.ps1 | iex
+```
+
+> **What the bootstrap does automatically:**
+> 1. Detects OS and installs prerequisites (git, chezmoi, age)
+> 2. Clones this repository
+> 3. Helps you provision the private `identity.age` key (paste, password manager, or copy)
+> 4. Initializes chezmoi and applies all OpenCode configuration
+> 3. Verifies all components (configs, secrets, skills, MCP servers)
+> 4. Outputs a status report with manual steps needed
+
+> **Prerequisites for bootstrap:** Internet access, admin/sudo for package installs, and the private `identity.age` key (from password manager or primary machine).

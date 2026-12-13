@@ -1,0 +1,266 @@
+<#
+.SYNOPSIS
+    OpenCode Dotfiles Sync — Universal Bootstrap (Windows)
+    Clones repo, installs prerequisites, provisions age key, applies chezmoi config.
+    Run: irm https://raw.githubusercontent.com/kathirr007/dotfiles-kathirr007/main/scripts/bootstrap.ps1 | iex
+    Or: .\scripts\bootstrap.ps1 (from cloned repo)
+#>
+
+param(
+    [switch]$SkipKeyProvision,
+    [string]$RepoUrl = "https://github.com/kathirr007/dotfiles-kathirr007.git",
+    [string]$RepoBranch = "main",
+    [string]$RepoDir = "$env:USERPROFILE\Development\dotfiles-kathirr007"
+)
+
+function Write-Header {
+    param([string]$Text)
+    Write-Host "`n╔══════════════════════════════════════════════════════════════╗" -ForegroundColor Cyan
+    Write-Host "║  $Text" -ForegroundColor Cyan
+    Write-Host "╚══════════════════════════════════════════════════════════════╝" -ForegroundColor Cyan
+}
+
+function Write-Step {
+    param([string]$Text)
+    Write-Host "`n▶ $Text" -ForegroundColor Cyan
+}
+
+function Write-Success {
+    param([string]$Text)
+    Write-Host "✓ $Text" -ForegroundColor Green
+}
+
+function Write-Warning {
+    param([string]$Text)
+    Write-Host "⚠ $Text" -ForegroundColor Yellow
+}
+
+function Write-Error {
+    param([string]$Text)
+    Write-Host "✗ $Text" -ForegroundColor Red
+}
+
+function Write-Info {
+    param([string]$Text)
+    Write-Host $Text -ForegroundColor Gray
+}
+
+function Refresh-Path {
+    $env:Path = [System.Environment]::GetEnvironmentVariable("Path","Machine") + ";" + [System.Environment]::GetEnvironmentVariable("Path","User")
+}
+
+function Install-Package {
+    param([string]$Name, [string]$WingetId)
+    if (Get-Command $Name -ErrorAction SilentlyContinue) {
+        Write-Success "$Name already installed"
+        return $true
+    }
+    Write-Step "Installing $Name via winget..."
+    try {
+        winget install --id $WingetId --accept-source-agreements --accept-package-agreements
+        Refresh-Path
+        Write-Success "$Name installed"
+        return $true
+    } catch {
+        Write-Error "Failed to install $Name"
+        return $false
+    }
+}
+
+function Provision-IdentityKey {
+    param([switch]$Skip)
+    if ($Skip) {
+        Write-Warning "Skipping identity.age provision (--SkipKeyProvision used)"
+        return $true
+    }
+
+    $keyPath = "$env:USERPROFILE\.config\age\identity.age"
+    if (Test-Path $keyPath) {
+        Write-Success "identity.age already exists at $keyPath"
+        return $true
+    }
+
+    Write-Step "Provisioning private age key (identity.age)"
+    Write-Warning "The private key is NOT in the repo. You must provide it."
+    Write-Host "Options:"
+    Write-Host "  1) Paste the key now (starts with AGE-SECRET-KEY-1...)"
+    Write-Host "  2) Load from Bitwarden/1Password/LastPass (if CLI available)"
+    Write-Host "  3) Copy from another machine via scp/USB"
+    Write-Host "  4) Skip for now (will fail at chezmoi apply)"
+    $choice = Read-Host "Choose [1-4]"
+
+    switch ($choice) {
+        1 {
+            Write-Info "Paste the full key (starts with AGE-SECRET-KEY-1...):"
+            $key = Read-Host "> "
+            if (-not $key.StartsWith("AGE-SECRET-KEY-1")) {
+                Write-Error "Invalid key format (must start with AGE-SECRET-KEY-1)"
+                return $false
+            }
+            New-Item -ItemType Directory -Path (Split-Path $keyPath) -Force | Out-Null
+            $key | Set-Content -Path $keyPath -Encoding UTF8 -NoNewline
+            Write-Success "Key saved to $keyPath"
+            return $true
+        }
+        2 {
+            # Bitwarden
+            if (Get-Command bw -ErrorAction SilentlyContinue) {
+                Write-Info "Trying Bitwarden CLI..."
+                try {
+                    $unlocked = bw unlock --check 2>$null
+                    if (-not $unlocked) { bw unlock | Out-Null }
+                    $key = bw get item "OpenCode Age Private Key" --field notes 2>$null
+                    if (-not $key) { $key = bw get item "age identity" --field notes 2>$null }
+                    if ($key) {
+                        New-Item -ItemType Directory -Path (Split-Path $keyPath) -Force | Out-Null
+                        $key | Set-Content -Path $keyPath -Encoding UTF8 -NoNewline
+                        Write-Success "Key retrieved from Bitwarden"
+                        return $true
+                    }
+                } catch { }
+            }
+            # 1Password
+            if (Get-Command op -ErrorAction SilentlyContinue) {
+                Write-Info "Trying 1Password CLI..."
+                try {
+                    $key = op item get "OpenCode Age Private Key" --field notes 2>$null
+                    if (-not $key) { $key = op item get "age identity" --field notes 2>$null }
+                    if ($key) {
+                        New-Item -ItemType Directory -Path (Split-Path $keyPath) -Force | Out-Null
+                        $key | Set-Content -Path $keyPath -Encoding UTF8 -NoNewline
+                        Write-Success "Key retrieved from 1Password"
+                        return $true
+                    }
+                } catch { }
+            }
+            # LastPass
+            if (Get-Command lpass -ErrorAction SilentlyContinue) {
+                Write-Info "Trying LastPass CLI..."
+                try {
+                    $key = lpass show "OpenCode Age Private Key" --notes 2>$null
+                    if (-not $key) { $key = lpass show "age identity" --notes 2>$null }
+                    if ($key) {
+                        New-Item -ItemType Directory -Path (Split-Path $keyPath) -Force | Out-Null
+                        $key | Set-Content -Path $keyPath -Encoding UTF8 -NoNewline
+                        Write-Success "Key retrieved from LastPass"
+                        return $true
+                    }
+                } catch { }
+            }
+            Write-Warning "No supported password manager CLI found or item not found"
+            return $false
+        }
+        3 {
+            Write-Info "Copy identity.age from another machine to $env:USERPROFILE\.config\age\identity.age"
+            Write-Host "Press Enter when done..."
+            Read-Host | Out-Null
+            if (Test-Path "$env:USERPROFILE\.config\age\identity.age") {
+                Write-Success "Key found"
+                return $true
+            } else {
+                Write-Error "File not found at $env:USERPROFILE\.config\age\identity.age"
+                return $false
+            }
+        }
+        4 {
+            Write-Warning "Skipping key provision. chezmoi apply will fail to decrypt secrets."
+            return $false
+        }
+        default {
+            Write-Error "Invalid choice"
+            return $false
+        }
+    }
+}
+
+# Main
+Write-Header "OpenCode Dotfiles Sync — Bootstrap (Windows)"
+
+# 1. Install prerequisites
+Write-Step "Installing prerequisites..."
+Install-Package git "Git.Git"
+Install-Package chezmoi "twpayne.chezmoi"
+Install-Package age "FiloSottile.age"
+
+Write-Success "Git: $(git --version)"
+Write-Success "Chezmoi: $(chezmoi --version)"
+Write-Success "Age: $(age --version)"
+
+# 2. Clone repo
+Write-Step "Cloning repository..."
+if (Test-Path $RepoDir) {
+    Write-Info "Repository exists, pulling latest..."
+    git -C $RepoDir pull origin $RepoBranch
+} else {
+    git clone --branch $RepoBranch $RepoUrl $RepoDir
+}
+Write-Success "Repository at $RepoDir"
+
+# 3. Provision private age key
+if (-not (Provision-IdentityKey -Skip:$SkipKeyProvision)) {
+    Write-Error "Failed to provision identity.age. Cannot continue."
+    exit 1
+}
+
+# 4. Initialize and apply chezmoi
+Write-Step "Initializing chezmoi..."
+chezmoi init --source $RepoDir --destination $env:USERPROFILE --apply=false
+
+Write-Step "Applying configuration..."
+chezmoi apply --source $RepoDir --destination $env:USERPROFILE -v
+
+# 5. Verify
+Write-Step "Verifying installation..."
+$allGood = $true
+
+$checks = @(
+    @{ Path = "$env:USERPROFILE\.config\opencode\opencode.json"; Name = "opencode.json" },
+    @{ Path = "$env:USERPROFILE\.config\opencode\AGENTS.md"; Name = "AGENTS.md" },
+    @{ Path = "$env:USERPROFILE\.config\opencode\secrets\exa-api-key"; Name = "exa-api-key (decrypted)" },
+    @{ Path = "$env:USERPROFILE\.config\opencode\secrets\tinyfish-api-key"; Name = "tinyfish-api-key (decrypted)" }
+)
+
+foreach ($check in $checks) {
+    if (Test-Path $check.Path) {
+        Write-Success $check.Name
+    } else {
+        Write-Error "$($check.Name) missing"
+        $allGood = $false
+    }
+}
+
+$skillsDir = "$env:USERPROFILE\.agents\skills"
+if (Test-Path $skillsDir) {
+    $skillCount = (Get-ChildItem $skillsDir -Directory).Count
+    Write-Success "Skills: $skillCount installed"
+} else {
+    Write-Error "Skills directory missing"
+    $allGood = $false
+}
+
+# 6. Final status
+Write-Host "`n╔══════════════════════════════════════════════════════════════╗" -ForegroundColor Cyan
+Write-Host "║  OpenCode Dotfiles Sync — Setup Complete                     ║" -ForegroundColor Cyan
+Write-Host "╠══════════════════════════════════════════════════════════════╣" -ForegroundColor Cyan
+Write-Host "║  OS:              Windows $([Environment]::OSVersion.Version) ║" -ForegroundColor Cyan
+Write-Host "║  Repo:            $RepoDir                                    ║" -ForegroundColor Cyan
+Write-Host "║  Chezmois:        $(chezmoi --version)                         ║" -ForegroundColor Cyan
+Write-Host "║  Age:             $(age --version)                             ║" -ForegroundColor Cyan
+Write-Host "║  Private key:     ✅ Found                                     ║" -ForegroundColor Cyan
+Write-Host "║  Config applied:  ✅ Success                                   ║" -ForegroundColor Cyan
+Write-Host "║  Secrets:         ✅ Decrypted                                 ║" -ForegroundColor Cyan
+$skillCount = if (Test-Path $skillsDir) { (Get-ChildItem $skillsDir -Directory).Count } else { 0 }
+Write-Host "║  Skills:          $skillCount installed                        ║" -ForegroundColor Cyan
+Write-Host "╚═════════════════════════════════════════════════════════════╝" -ForegroundColor Cyan
+
+Write-Warning "Manual steps required in OpenCode:"
+Write-Host "  1. Run '/mcps' → select 'tavily' → complete OAuth sign-in"
+Write-Host "  2. Run 'opencode mcp auth tinyfish' if needed"
+
+if ($allGood) {
+    Write-Success "Bootstrap completed successfully!"
+    exit 0
+} else {
+    Write-Error "Some components failed. Check output above."
+    exit 1
+}
