@@ -1,4 +1,5 @@
 # Common Dotfiles for different needs
+
 Dotfiles (Configuration files) for git, vscode, etc...
 
 ## Activate pre-commit hooks
@@ -40,8 +41,152 @@ winget install --id Thoughtworks.talisman
 
 ```
 Look at ./run_talisman.sh to comprehend the install steps and install talisman as a git hook for this local repository by running the script.
-
 ```
 
 If you want to learn more about talisman, please have a look at the official github page:
 https://github.com/thoughtworks/talisman
+
+---
+
+## OpenCode Configuration Sync (chezmoi + age)
+
+This repo manages OpenCode configuration (MCP servers, skills, web search fallback chain) and syncs it across machines using **chezmoi** with **age encryption** for secrets.
+
+### Repository Structure
+
+```
+J:\Development\dotfiles-kathirr007/
+├── .chezmoirc.toml              # chezmoi config
+├── .chezmoiignore               # Ignore patterns (secrets/ excluded)
+├── age-keys/
+│   └── recipient.age            # Age public key (encrypts secrets)
+├── dot_config/
+│   ├── age/
+│   │   └── recipient.age        # Installed to ~/.config/age/recipient.age
+│   ├── opencode/
+│   │   ├── opencode.json.tmpl   # Template with {file:secrets/...} refs
+│   │   ├── AGENTS.md            # 8-tier web access fallback chain
+│   │   └── secrets/
+│   │       ├── exa-api-key.age      # Encrypted Exa API key
+│   │       └── tinyfish-api-key.age # Encrypted TinyFish API key
+│   └── ...
+├── agents/skills/               # 18 OpenCode skills
+├── scripts/
+│   ├── setup-opencode-k-drive.ps1  # K: drive setup script
+│   └── setup-opencode-k-drive.bat
+├── .config/age/                 # Local only (gitignored)
+│   ├── identity.age             # Private key (decrypts secrets) — COPY TO NEW MACHINES
+│   └── recipient.age            # Public key (encrypts secrets)
+└── ...
+```
+
+### Prerequisites (per machine)
+
+```powershell
+winget install --id twpayne.chezmoi --id FiloSottile.age
+```
+
+### 1️⃣ New Machine Setup
+
+```powershell
+# A. Copy private age key (REQUIRED - decrypts secrets)
+New-Item -ItemType Directory -Path "$env:USERPROFILE\.config\age" -Force
+# Copy from your main machine or password manager:
+Copy-Item "<source>\identity.age" "$env:USERPROFILE\.config\age\identity.age"
+
+# B. Initialize & apply
+chezmoi init --source "J:\Development\dotfiles-kathirr007" --destination "$env:USERPROFILE" --apply=false
+chezmoi apply --source "J:\Development\dotfiles-kathirr007" --destination "$env:USERPROFILE" -v
+
+# C. Verify
+opencode mcp list
+# Should show: exa, parallel, tavily, tinyfish = connected
+```
+
+> **Note:** `identity.age` (private key) is NOT in the repo. Copy manually from your main machine or password manager.
+
+### 2️⃣ When You Change Something (any machine)
+
+```bash
+cd J:\Development\dotfiles-kathirr007
+
+# 1. See what changed
+chezmoi diff
+
+# 2. Edit configs (templates in dot_config/)
+chezmoi edit ~/.config/opencode/opencode.json   # edits dot_config/opencode/opencode.json.tmpl
+
+# 3. Rotate secrets (if needed)
+#    Edit plaintext secret:
+#    notepad dot_config/opencode/secrets/exa-api-key
+#    Re-encrypt:
+age -r $(cat ~/.config/age/recipient.age) -o dot_config/opencode/secrets/exa-api-key.age dot_config/opencode/secrets/exa-api-key
+
+# 4. Add new files if any
+chezmoi add <new-file-path>
+
+# 5. Commit & push
+chezmoi git add .
+chezmoi git commit -m "descriptive message"
+chezmoi git push
+```
+
+### 3️⃣ Pull Latest Changes (other machines)
+
+```bash
+chezmoi update
+# Pulls git changes, applies templates, auto-decrypts .age files using local identity.age
+```
+
+### 4️⃣ Per-Machine Post-Setup
+
+| Task | Command |
+|------|---------|
+| Tavily MCP OAuth | `/mcps` in OpenCode → select `tavily` → sign in |
+| TinyFish MCP auth | `opencode mcp auth tinyfish` (if keyless fails) |
+| Verify all MCP servers | `opencode mcp list` |
+
+### 5️⃣ Quick Reference
+
+| Task | Command |
+|------|---------|
+| Edit OpenCode config | `chezmoi edit ~/.config/opencode/opencode.json` |
+| View pending changes | `chezmoi diff` |
+| Force re-apply | `chezmoi apply -v` |
+| Check status | `chezmoi status` |
+| Add new secret | 1. Edit plaintext in `dot_config/opencode/secrets/` → 2. `age -r <pubkey> -o file.age file` → 3. `chezmoi add file.age` |
+
+### 6️⃣ Key Management
+
+```
+~/.config/age/
+├── identity.age      # PRIVATE - decrypts secrets (COPY TO EACH MACHINE MANUALLY)
+└── recipient.age     # PUBLIC - encrypts secrets (safe in repo, auto-synced)
+```
+
+**Store `identity.age` in your password manager (Bitwarden/1Password) for easy new-machine setup.**
+
+### 7️⃣ K: Drive Quick Setup
+
+```powershell
+# Run on K: drive Windows:
+.\J:\Development\dotfiles-kathirr007\scripts\setup-opencode-k-drive.ps1
+
+# Or manual:
+chezmoi init --source "J:\Development\dotfiles-kathirr007" --destination "K:\Users\Admin" --apply=false
+chezmoi apply --source "J:\Development\dotfiles-kathirr007" --destination "K:\Users\Admin" -v
+```
+
+### Troubleshooting
+
+| Issue | Fix |
+|-------|-----|
+| Secrets not decrypting | Ensure `identity.age` is at `~/.config/age/identity.age` |
+| Template changes not reflecting | Run `chezmoi apply` after editing `.tmpl` files |
+| "file not in destination" error | Use `chezmoi add` with correct source path (`dot_` prefix) |
+| Tavily MCP still keyless | Run `/mcps` in OpenCode, select `tavily`, complete OAuth sign-in |
+
+### Scripts
+
+- `scripts/setup-opencode-k-drive.ps1` — Full K: drive setup with verification
+- `scripts/setup-opencode-k-drive.bat` — Batch wrapper

@@ -1,0 +1,138 @@
+﻿{
+  "$schema": "https://opencode.ai/config.json",
+  "model": "opencode/hy4-flash-free",
+  "agents": {
+    "build": {
+      "model": "opencode/hy4-flash-free"
+    },
+    "plan": {
+      "model": "opencode/hy4-flash-free"
+    }
+  },
+  "websearch": {
+    "provider": "random"
+  },
+  "permissions": [
+    { "action": "websearch", "resource": "*", "effect": "allow" },
+    { "action": "webfetch", "resource": "*", "effect": "allow" }
+  ],
+  "providers": {
+    "ollama": {
+      "name": "Ollama (local)",
+      "models": {
+        "coder:latest": {
+          "name": "Coder (Nemotron 30B MoE, 10/10)",
+          "limit": { "context": 16384, "output": 8192 },
+          "capabilities": {
+            "tools": true,
+            "input": ["text"],
+            "output": ["text"]
+          },
+          "body": { "think": false }
+        },
+        "nemotron-3.5-lightning:30b": {
+          "name": "Nemotron 3.5 Lightning 30B",
+          "limit": { "context": 16384, "output": 8192 },
+          "capabilities": {
+            "tools": true,
+            "input": ["text"],
+            "output": ["text"]
+          },
+          "body": { "think": false }
+        },
+        "inkling-2-mini": {
+          "name": "Inkling 2 Mini (vision/deep, 9.7/10)",
+          "limit": { "context": 16384, "output": 8192 },
+          "capabilities": {
+            "tools": true,
+            "input": ["text", "image"],
+            "output": ["text"]
+          },
+          "body": { "think": false }
+        },
+        "qwen3-coder:30b": {
+          "name": "Qwen3 Coder 30B",
+          "limit": { "context": 16384, "output": 8192 },
+          "capabilities": {
+            "tools": true,
+            "input": ["text"],
+            "output": ["text"]
+          }
+        },
+        "qwen3-coder:30b-32k": {
+          "name": "Qwen3 Coder 30B (32K)",
+          "limit": { "context": 32768, "output": 8192 },
+          "capabilities": {
+            "tools": true,
+            "input": ["text"],
+            "output": ["text"]
+          }
+        },
+        "qwen3.5:latest": {
+          "name": "Qwen3.5 (fast fallback)",
+          "limit": { "context": 16384, "output": 8192 },
+          "capabilities": {
+            "tools": true,
+            "input": ["text"],
+            "output": ["text"]
+          }
+        },
+        "qwen3.8:27b": {
+          "name": "Qwen3.8 27B (slow, vision — has CLIP projector)",
+          "limit": { "context": 16384, "output": 8192 },
+          "capabilities": {
+            "tools": true,
+            "input": ["text", "image"],
+            "output": ["text"]
+          },
+          "body": { "think": false }
+        },
+        "nemotron-3.5-bolt:e4b": {
+          "name": "Nemotron 3.5 Bolt e4b",
+          "limit": { "context": 16384, "output": 8192 },
+          "capabilities": {
+            "tools": true,
+            "input": ["text"],
+            "output": ["text"]
+          }
+        },
+        "qwen3:4b": {
+          "name": "Qwen3 4B (quick smoke tests)",
+          "limit": { "context": 16384, "output": 8192 },
+          "capabilities": {
+            "tools": true,
+            "input": ["text"],
+            "output": ["text"]
+          }
+        }
+      }
+    }
+  },
+  "mcp": {
+    "servers": {
+      "tavily": {
+        "type": "remote",
+        "url": "https://mcp.tavily.com/mcp/"
+      },
+      "parallel": {
+        "type": "remote",
+        "url": "https://mcp.parallel.ai/mcp"
+      },
+      "tinyfish": {
+        "type": "remote",
+        "url": "https://agent.tinyfish.ai/mcp",
+        "headers": {
+          "X-API-Key": "{file:secrets/tinyfish-api-key}"
+        }
+      },
+      "exa": {
+        "type": "remote",
+        "url": "https://mcp.exa.ai/mcp",
+        "oauth": false,
+        "headers": {
+          "x-api-key": "{file:secrets/exa-api-key}"
+        }
+      }
+    }
+  }
+}

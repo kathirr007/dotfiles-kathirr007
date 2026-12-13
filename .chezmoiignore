@@ -1,0 +1,6 @@
+# Ignore false positive password detection in skill reference files
+agents/skills/hono/references/components/inputs.md
+agents/skills/opentui/references/components/inputs.md
+
+# Ignore secret files (encrypted with age instead)
+secrets/

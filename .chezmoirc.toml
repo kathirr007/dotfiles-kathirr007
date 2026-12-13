@@ -1,0 +1,23 @@
+# chezmoi configuration for dotfiles-kathirr007
+# Source directory is this repo (J:\Development\dotfiles-kathirr007)
+# Destination directory is the user's home directory
+
+[data]
+  # Machine-specific data can go here
+  # These values are available in templates as .chezmoi.data.<key>
+  
+[git]
+  autoCommit = true
+  autoPush = false
+
+[merge]
+  command = "code"
+  args = ["--wait", "--merge", "{{.Destination}}", "{{.Source}}", "{{.Base}}"]
+
+[secret]
+  # For age encryption (optional)
+  # command = ["age", "--decrypt", "--identity", "{{ .Env.HOME }}/.age/identity"]
+  
+[hooks]
+  # Run after apply
+  # postApply = ["script.sh"]
