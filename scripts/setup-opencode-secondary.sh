@@ -47,6 +47,9 @@ determine_repo_root() {
     else
         # Try common locations
         local common_paths=(
+            "${CHEZMOI_SOURCE_DIR:-}"
+            "$HOME/.local/share/chezmoi"
+            "$HOME/Library/Application Support/chezmoi"
             "$HOME/Development/dotfiles-kathirr007"
             "$HOME/dotfiles-kathirr007"
             "$HOME/Development/dotfiles"

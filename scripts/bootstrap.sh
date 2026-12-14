@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # OpenCode Dotfiles Sync — Universal Bootstrap (Linux/macOS)
-# Clones repo, installs prerequisites, provisions age key, applies chezmoi config.
+# Clones repo to a temp dir, installs it as chezmoi's persistent source, installs
+# prerequisites, provisions the age key, and applies the config.
 # Run: curl -fsSL https://raw.githubusercontent.com/kathirr007/dotfiles-kathirr007/main/scripts/bootstrap.sh | bash
 # Or: ./scripts/bootstrap.sh (from cloned repo)
 
@@ -15,8 +16,18 @@ GRAY='\033[0;90m'
 NC='\033[0m'
 
 REPO_URL="https://github.com/kathirr007/dotfiles-kathirr007.git"
-REPO_DIR="$HOME/Development/dotfiles-kathirr007"
 REPO_BRANCH="main"
+
+# Clone into a fresh temp directory first, then install it as chezmoi's source so
+# future `chezmoi update`/`apply` keep working. Temp root is removed on exit.
+TEMP_ROOT="$(mktemp -d "${TMPDIR:-/tmp}/dotfiles-bootstrap.XXXXXX")"
+REPO_DIR="$TEMP_ROOT/dotfiles-kathirr007"
+
+# Platform default chezmoi source directory; override with CHEZMOI_SOURCE_DIR.
+case "$(uname -s)" in
+    Darwin) CHEZMOI_SOURCE_DIR="${CHEZMOI_SOURCE_DIR:-$HOME/Library/Application Support/chezmoi}" ;;
+    *)      CHEZMOI_SOURCE_DIR="${CHEZMOI_SOURCE_DIR:-$HOME/.local/share/chezmoi}" ;;
+esac
 
 print_header() {
     echo -e "${CYAN}╔══════════════════════════════════════════════════════════════╗${NC}"
@@ -43,6 +54,14 @@ print_error() {
 print_info() {
     echo -e "${GRAY}$1${NC}"
 }
+
+cleanup() {
+    if [[ -n "${TEMP_ROOT:-}" && -d "$TEMP_ROOT" ]]; then
+        rm -rf "$TEMP_ROOT"
+        print_info "Removed temporary directory: $TEMP_ROOT"
+    fi
+}
+trap cleanup EXIT
 
 # Detect package manager
 detect_pkg_mgr() {
@@ -168,15 +187,10 @@ main() {
     print_success "Chezmoi: $(chezmoi --version)"
     print_success "Age: $(age --version)"
 
-    # 2. Clone repo
-    print_step "Cloning repository..."
-    if [[ -d "$REPO_DIR" ]]; then
-        print_info "Repository exists, pulling latest..."
-        git -C "$REPO_DIR" pull origin "$REPO_BRANCH"
-    else
-        git clone --branch "$REPO_BRANCH" "$REPO_URL" "$REPO_DIR"
-    fi
-    print_success "Repository at $REPO_DIR"
+    # 2. Clone repo into a temporary directory
+    print_step "Cloning repository to temporary location..."
+    git clone --branch "$REPO_BRANCH" "$REPO_URL" "$REPO_DIR"
+    print_success "Repository at $REPO_DIR (temporary)"
 
     # 3. Provision private age key
     provision_identity_key || {
@@ -184,14 +198,24 @@ main() {
         exit 1
     }
 
-    # 4. Initialize and apply chezmoi
+    # 4. Install the cloned repo as chezmoi's persistent source directory
+    print_step "Installing repo into chezmoi source directory..."
+    mkdir -p "$(dirname "$CHEZMOI_SOURCE_DIR")"
+    if [[ -e "$CHEZMOI_SOURCE_DIR" ]]; then
+        print_warning "Replacing existing chezmoi source at $CHEZMOI_SOURCE_DIR"
+        rm -rf "$CHEZMOI_SOURCE_DIR"
+    fi
+    mv "$REPO_DIR" "$CHEZMOI_SOURCE_DIR"
+    print_success "Source directory: $CHEZMOI_SOURCE_DIR"
+
+    # 5. Initialize and apply chezmoi
     print_step "Initializing chezmoi..."
-    chezmoi init --source "$REPO_DIR" --destination "$HOME" --apply=false
+    chezmoi init --source "$CHEZMOI_SOURCE_DIR" --destination "$HOME" --apply=false
 
     print_step "Applying configuration..."
-    chezmoi apply --source "$REPO_DIR" --destination "$HOME" -v
+    chezmoi apply --source "$CHEZMOI_SOURCE_DIR" --destination "$HOME" -v
 
-    # 5. Verify
+    # 6. Verify
     print_step "Verifying installation..."
     local all_good=true
 
@@ -208,13 +232,13 @@ main() {
         all_good=false
     fi
 
-    # 6. Final status
+    # 7. Final status
     echo
     echo -e "${CYAN}╔══════════════════════════════════════════════════════════════╗${NC}"
     echo -e "${CYAN}║  OpenCode Dotfiles Sync — Setup Complete                     ║${NC}"
     echo -e "${CYAN}╠══════════════════════════════════════════════════════════════╣${NC}"
     echo -e "${CYAN}║  OS:              $(uname -s) $(uname -m)${NC}"
-    echo -e "${CYAN}║  Repo:            $REPO_DIR${NC}"
+    echo -e "${CYAN}║  Source:          $CHEZMOI_SOURCE_DIR${NC}"
     echo -e "${CYAN}║  Chezmois:        $(chezmoi --version)${NC}"
     echo -e "${CYAN}║  Age:             $(age --version)${NC}"
     echo -e "${CYAN}║  Private key:     ✅ Found${NC}"

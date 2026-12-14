@@ -1,4 +1,4 @@
-<#
+﻿<#
 .SYNOPSIS
     Sets up OpenCode configuration on a secondary Windows drive/machine using chezmoi-managed dotfiles.
 
@@ -12,7 +12,7 @@
     The private age key (identity.age) must be available in your password manager or copied from primary machine.
 
 .PARAMETER DotfilesRepo
-    Path to the dotfiles repository (default: current directory if run from repo, or $env:USERPROFILE\Development\dotfiles-kathirr007)
+    Path to the dotfiles repository (default: $env:CHEZMOI_SOURCE_DIR or $env:LOCALAPPDATA\chezmoi, or a common Development path)
 
 .PARAMETER TargetUser
     Target username (default: current user)
@@ -40,7 +40,10 @@ if ($RepoRoot) {
     $repoRoot = $DotfilesRepo
 } else {
     # Try to find repo in common locations
-    $commonPaths = @(
+    $commonPaths = @()
+    if ($env:CHEZMOI_SOURCE_DIR) { $commonPaths += $env:CHEZMOI_SOURCE_DIR }
+    $commonPaths += @(
+        "$env:LOCALAPPDATA\chezmoi",
         "$env:USERPROFILE\Development\dotfiles-kathirr007",
         "$env:USERPROFILE\dotfiles-kathirr007",
         "$env:USERPROFILE\Development\dotfiles",
@@ -55,14 +58,14 @@ if ($RepoRoot) {
     }
 }
 
-$targetDir = "$TargetDrive:\Users\$TargetUser"
+$targetDir = "${TargetDrive}:\Users\$TargetUser"
 Write-Host "Dotfiles repo: $repoRoot" -ForegroundColor Gray
 Write-Host "Target: $targetDir" -ForegroundColor Gray
 
 # Check if running on target drive
 $currentDrive = (Get-Location).Drive.Name
 if ($currentDrive -ne $TargetDrive) {
-    Write-Warning "This script should be run from the $TargetDrive drive (currently on $currentDrive:)"
+    Write-Warning "This script should be run from the ${TargetDrive} drive (currently on ${currentDrive}:)"
     Write-Host "Continue anyway? (y/N)" -NoNewline
     $confirm = Read-Host
     if ($confirm -notmatch '^y') { exit 1 }

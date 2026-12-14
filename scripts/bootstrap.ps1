@@ -1,7 +1,8 @@
-<#
+﻿<#
 .SYNOPSIS
     OpenCode Dotfiles Sync — Universal Bootstrap (Windows)
-    Clones repo, installs prerequisites, provisions age key, applies chezmoi config.
+    Clones repo to a temp dir, installs it as the persistent chezmoi source, installs
+    prerequisites, provisions the age key, and applies the config.
     Run: irm https://raw.githubusercontent.com/kathirr007/dotfiles-kathirr007/main/scripts/bootstrap.ps1 | iex
     Or: .\scripts\bootstrap.ps1 (from cloned repo)
 #>
@@ -9,9 +10,26 @@
 param(
     [switch]$SkipKeyProvision,
     [string]$RepoUrl = "https://github.com/kathirr007/dotfiles-kathirr007.git",
-    [string]$RepoBranch = "main",
-    [string]$RepoDir = "$env:USERPROFILE\Development\dotfiles-kathirr007"
+    [string]$RepoBranch = "main"
 )
+
+# Clone into a fresh temp directory first, then install it as the chezmoi source
+# so future update/apply commands keep working. Temp root is removed on exit.
+$TempRoot = Join-Path ([System.IO.Path]::GetTempPath()) ("dotfiles-bootstrap-" + [guid]::NewGuid().ToString("N"))
+$RepoDir = Join-Path $TempRoot "dotfiles-kathirr007"
+
+# Windows default chezmoi source directory; override with $env:CHEZMOI_SOURCE_DIR.
+$ChezmoiSourceDir = $env:CHEZMOI_SOURCE_DIR
+if (-not $ChezmoiSourceDir) {
+    $ChezmoiSourceDir = Join-Path $env:LOCALAPPDATA "chezmoi"
+}
+
+function Remove-TempRepo {
+    if (Test-Path $TempRoot) {
+        Remove-Item -Path $TempRoot -Recurse -Force -ErrorAction SilentlyContinue
+        Write-Info "Removed temporary directory: $TempRoot"
+    }
+}
 
 function Write-Header {
     param([string]$Text)
@@ -174,93 +192,102 @@ function Provision-IdentityKey {
 }
 
 # Main
-Write-Header "OpenCode Dotfiles Sync — Bootstrap (Windows)"
+try {
+    Write-Header "OpenCode Dotfiles Sync — Bootstrap (Windows)"
 
-# 1. Install prerequisites
-Write-Step "Installing prerequisites..."
-Install-Package git "Git.Git"
-Install-Package chezmoi "twpayne.chezmoi"
-Install-Package age "FiloSottile.age"
+    # 1. Install prerequisites
+    Write-Step "Installing prerequisites..."
+    Install-Package git "Git.Git"
+    Install-Package chezmoi "twpayne.chezmoi"
+    Install-Package age "FiloSottile.age"
 
-Write-Success "Git: $(git --version)"
-Write-Success "Chezmoi: $(chezmoi --version)"
-Write-Success "Age: $(age --version)"
+    Write-Success "Git: $(git --version)"
+    Write-Success "Chezmoi: $(chezmoi --version)"
+    Write-Success "Age: $(age --version)"
 
-# 2. Clone repo
-Write-Step "Cloning repository..."
-if (Test-Path $RepoDir) {
-    Write-Info "Repository exists, pulling latest..."
-    git -C $RepoDir pull origin $RepoBranch
-} else {
+    # 2. Clone repo into a temporary location
+    Write-Step "Cloning repository to temporary location..."
     git clone --branch $RepoBranch $RepoUrl $RepoDir
-}
-Write-Success "Repository at $RepoDir"
+    Write-Success "Repository at $RepoDir (temporary)"
 
-# 3. Provision private age key
-if (-not (Provision-IdentityKey -Skip:$SkipKeyProvision)) {
-    Write-Error "Failed to provision identity.age. Cannot continue."
-    exit 1
-}
+    # 3. Provision private age key
+    if (-not (Provision-IdentityKey -Skip:$SkipKeyProvision)) {
+        Write-Error "Failed to provision identity.age. Cannot continue."
+        exit 1
+    }
 
-# 4. Initialize and apply chezmoi
-Write-Step "Initializing chezmoi..."
-chezmoi init --source $RepoDir --destination $env:USERPROFILE --apply=false
+    # 4. Install the cloned repo as the persistent chezmoi source directory
+    Write-Step "Installing repo into chezmoi source directory..."
+    New-Item -ItemType Directory -Path (Split-Path $ChezmoiSourceDir) -Force | Out-Null
+    if (Test-Path $ChezmoiSourceDir) {
+        Write-Warning "Replacing existing chezmoi source at $ChezmoiSourceDir"
+        Remove-Item -Path $ChezmoiSourceDir -Recurse -Force
+    }
+    Move-Item -Path $RepoDir -Destination $ChezmoiSourceDir
+    Write-Success "Source directory: $ChezmoiSourceDir"
 
-Write-Step "Applying configuration..."
-chezmoi apply --source $RepoDir --destination $env:USERPROFILE -v
+    # 5. Initialize and apply chezmoi
+    Write-Step "Initializing chezmoi..."
+    chezmoi init --source $ChezmoiSourceDir --destination $env:USERPROFILE --apply=false
 
-# 5. Verify
-Write-Step "Verifying installation..."
-$allGood = $true
+    Write-Step "Applying configuration..."
+    chezmoi apply --source $ChezmoiSourceDir --destination $env:USERPROFILE -v
 
-$checks = @(
-    @{ Path = "$env:USERPROFILE\.config\opencode\opencode.json"; Name = "opencode.json" },
-    @{ Path = "$env:USERPROFILE\.config\opencode\AGENTS.md"; Name = "AGENTS.md" },
-    @{ Path = "$env:USERPROFILE\.config\opencode\secrets\exa-api-key"; Name = "exa-api-key (decrypted)" },
-    @{ Path = "$env:USERPROFILE\.config\opencode\secrets\tinyfish-api-key"; Name = "tinyfish-api-key (decrypted)" }
-)
+    # 6. Verify
+    Write-Step "Verifying installation..."
+    $allGood = $true
 
-foreach ($check in $checks) {
-    if (Test-Path $check.Path) {
-        Write-Success $check.Name
+    $checks = @(
+        @{ Path = "$env:USERPROFILE\.config\opencode\opencode.json"; Name = "opencode.json" },
+        @{ Path = "$env:USERPROFILE\.config\opencode\AGENTS.md"; Name = "AGENTS.md" },
+        @{ Path = "$env:USERPROFILE\.config\opencode\secrets\exa-api-key"; Name = "exa-api-key (decrypted)" },
+        @{ Path = "$env:USERPROFILE\.config\opencode\secrets\tinyfish-api-key"; Name = "tinyfish-api-key (decrypted)" }
+    )
+
+    foreach ($check in $checks) {
+        if (Test-Path $check.Path) {
+            Write-Success $check.Name
+        } else {
+            Write-Error "$($check.Name) missing"
+            $allGood = $false
+        }
+    }
+
+    $skillsDir = "$env:USERPROFILE\.agents\skills"
+    if (Test-Path $skillsDir) {
+        $skillCount = (Get-ChildItem $skillsDir -Directory).Count
+        Write-Success "Skills: $skillCount installed"
     } else {
-        Write-Error "$($check.Name) missing"
+        Write-Error "Skills directory missing"
         $allGood = $false
     }
-}
 
-$skillsDir = "$env:USERPROFILE\.agents\skills"
-if (Test-Path $skillsDir) {
-    $skillCount = (Get-ChildItem $skillsDir -Directory).Count
-    Write-Success "Skills: $skillCount installed"
-} else {
-    Write-Error "Skills directory missing"
-    $allGood = $false
-}
+    # 7. Final status
+    Write-Host "`n╔══════════════════════════════════════════════════════════════╗" -ForegroundColor Cyan
+    Write-Host "║  OpenCode Dotfiles Sync — Setup Complete                     ║" -ForegroundColor Cyan
+    Write-Host "╠══════════════════════════════════════════════════════════════╣" -ForegroundColor Cyan
+    Write-Host "║  OS:              Windows $([Environment]::OSVersion.Version) ║" -ForegroundColor Cyan
+    Write-Host "║  Source:          $ChezmoiSourceDir                         ║" -ForegroundColor Cyan
+    Write-Host "║  Chezmois:        $(chezmoi --version)                         ║" -ForegroundColor Cyan
+    Write-Host "║  Age:             $(age --version)                             ║" -ForegroundColor Cyan
+    Write-Host "║  Private key:     ✅ Found                                     ║" -ForegroundColor Cyan
+    Write-Host "║  Config applied:  ✅ Success                                   ║" -ForegroundColor Cyan
+    Write-Host "║  Secrets:         ✅ Decrypted                                 ║" -ForegroundColor Cyan
+    $skillCount = if (Test-Path $skillsDir) { (Get-ChildItem $skillsDir -Directory).Count } else { 0 }
+    Write-Host "║  Skills:          $skillCount installed                        ║" -ForegroundColor Cyan
+    Write-Host "╚═════════════════════════════════════════════════════════════╝" -ForegroundColor Cyan
 
-# 6. Final status
-Write-Host "`n╔══════════════════════════════════════════════════════════════╗" -ForegroundColor Cyan
-Write-Host "║  OpenCode Dotfiles Sync — Setup Complete                     ║" -ForegroundColor Cyan
-Write-Host "╠══════════════════════════════════════════════════════════════╣" -ForegroundColor Cyan
-Write-Host "║  OS:              Windows $([Environment]::OSVersion.Version) ║" -ForegroundColor Cyan
-Write-Host "║  Repo:            $RepoDir                                    ║" -ForegroundColor Cyan
-Write-Host "║  Chezmois:        $(chezmoi --version)                         ║" -ForegroundColor Cyan
-Write-Host "║  Age:             $(age --version)                             ║" -ForegroundColor Cyan
-Write-Host "║  Private key:     ✅ Found                                     ║" -ForegroundColor Cyan
-Write-Host "║  Config applied:  ✅ Success                                   ║" -ForegroundColor Cyan
-Write-Host "║  Secrets:         ✅ Decrypted                                 ║" -ForegroundColor Cyan
-$skillCount = if (Test-Path $skillsDir) { (Get-ChildItem $skillsDir -Directory).Count } else { 0 }
-Write-Host "║  Skills:          $skillCount installed                        ║" -ForegroundColor Cyan
-Write-Host "╚═════════════════════════════════════════════════════════════╝" -ForegroundColor Cyan
+    Write-Warning "Manual steps required in OpenCode:"
+    Write-Host "  1. Run '/mcps' → select 'tavily' → complete OAuth sign-in"
+    Write-Host "  2. Run 'opencode mcp auth tinyfish' if needed"
 
-Write-Warning "Manual steps required in OpenCode:"
-Write-Host "  1. Run '/mcps' → select 'tavily' → complete OAuth sign-in"
-Write-Host "  2. Run 'opencode mcp auth tinyfish' if needed"
-
-if ($allGood) {
-    Write-Success "Bootstrap completed successfully!"
-    exit 0
-} else {
-    Write-Error "Some components failed. Check output above."
-    exit 1
+    if ($allGood) {
+        Write-Success "Bootstrap completed successfully!"
+        exit 0
+    } else {
+        Write-Error "Some components failed. Check output above."
+        exit 1
+    }
+} finally {
+    Remove-TempRepo
 }
