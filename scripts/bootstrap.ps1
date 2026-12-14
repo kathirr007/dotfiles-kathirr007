@@ -1,6 +1,6 @@
 <#
 .SYNOPSIS
-    OpenCode Dotfiles Sync — Universal Bootstrap (Windows)
+    OpenCode Dotfiles Sync - Universal Bootstrap (Windows)
     Clones repo to a temp dir, installs it as the persistent chezmoi source, installs
     prerequisites, provisions the age key, and applies the config.
     Run: irm https://raw.githubusercontent.com/kathirr007/dotfiles-kathirr007/main/scripts/bootstrap.ps1 | iex
@@ -33,29 +33,29 @@ function Remove-TempRepo {
 
 function Write-Header {
     param([string]$Text)
-    Write-Host "`n╔══════════════════════════════════════════════════════════════╗" -ForegroundColor Cyan
-    Write-Host "║  $Text" -ForegroundColor Cyan
-    Write-Host "╚══════════════════════════════════════════════════════════════╝" -ForegroundColor Cyan
+    Write-Host "`n+==============================================================+" -ForegroundColor Cyan
+    Write-Host "|  $Text" -ForegroundColor Cyan
+    Write-Host "+==============================================================+" -ForegroundColor Cyan
 }
 
 function Write-Step {
     param([string]$Text)
-    Write-Host "`n▶ $Text" -ForegroundColor Cyan
+    Write-Host "`n> $Text" -ForegroundColor Cyan
 }
 
 function Write-Success {
     param([string]$Text)
-    Write-Host "✓ $Text" -ForegroundColor Green
+    Write-Host "+ $Text" -ForegroundColor Green
 }
 
 function Write-Warning {
     param([string]$Text)
-    Write-Host "⚠ $Text" -ForegroundColor Yellow
+    Write-Host "! $Text" -ForegroundColor Yellow
 }
 
 function Write-Error {
     param([string]$Text)
-    Write-Host "✗ $Text" -ForegroundColor Red
+    Write-Host "x $Text" -ForegroundColor Red
 }
 
 function Write-Info {
@@ -67,21 +67,60 @@ function Refresh-Path {
     $env:Path = [System.Environment]::GetEnvironmentVariable("Path","Machine") + ";" + [System.Environment]::GetEnvironmentVariable("Path","User")
 }
 
+function Get-PackageManager {
+    if (Get-Command winget -ErrorAction SilentlyContinue) { return 'winget' }
+    if (Get-Command choco -ErrorAction SilentlyContinue) { return 'choco' }
+    if (Get-Command scoop -ErrorAction SilentlyContinue) { return 'scoop' }
+    return 'unknown'
+}
+
 function Install-Package {
-    param([string]$Name, [string]$WingetId)
+    param(
+        [string]$Name,
+        [string]$WingetId,
+        [string]$ChocoId,
+        [string]$ScoopId
+    )
     if (Get-Command $Name -ErrorAction SilentlyContinue) {
         Write-Success "$Name already installed"
-        return $true
+        return
     }
-    Write-Step "Installing $Name via winget..."
-    try {
-        winget install --id $WingetId --accept-source-agreements --accept-package-agreements
+
+    # Try every available package manager in order until the tool is on PATH.
+    $installed = $false
+    foreach ($mgr in @('winget', 'choco', 'scoop')) {
+        if ($installed) { break }
+        if (-not (Get-Command $mgr -ErrorAction SilentlyContinue)) { continue }
+
+        $id = switch ($mgr) {
+            'winget' { $WingetId }
+            'choco'  { $ChocoId }
+            'scoop'  { $ScoopId }
+        }
+        if (-not $id) { continue }
+
+        Write-Step "Installing $Name via $mgr..."
+        try {
+            switch ($mgr) {
+                'winget' { winget install --id $id --accept-source-agreements --accept-package-agreements }
+                'choco'  { choco install $id -y --no-progress }
+                'scoop'  { scoop install $id }
+            }
+        } catch {
+            Write-Warning "$mgr failed: $($_.Exception.Message)"
+        }
+
         Refresh-Path
-        Write-Success "$Name installed"
-        return $true
-    } catch {
-        Write-Error "Failed to install $Name"
-        return $false
+        if (Get-Command $Name -ErrorAction SilentlyContinue) {
+            Write-Success "$Name installed"
+            $installed = $true
+        } else {
+            Write-Warning "$mgr could not provide $Name, trying alternatives..."
+        }
+    }
+
+    if (-not $installed) {
+        Write-Error "Failed to install $Name with any available package manager"
     }
 }
 
@@ -193,13 +232,20 @@ function Provision-IdentityKey {
 
 # Main
 try {
-    Write-Header "OpenCode Dotfiles Sync — Bootstrap (Windows)"
+    Write-Header "OpenCode Dotfiles Sync - Bootstrap (Windows)"
 
     # 1. Install prerequisites
     Write-Step "Installing prerequisites..."
-    Install-Package git "Git.Git"
-    Install-Package chezmoi "twpayne.chezmoi"
-    Install-Package age "FiloSottile.age"
+    Install-Package git -WingetId "Git.Git" -ChocoId "git" -ScoopId "git"
+    Install-Package chezmoi -WingetId "twpayne.chezmoi" -ChocoId "chezmoi" -ScoopId "chezmoi"
+    Install-Package age -WingetId "FiloSottile.age" -ChocoId "age.portable" -ScoopId "age"
+
+    foreach ($tool in @('git', 'chezmoi', 'age')) {
+        if (-not (Get-Command $tool -ErrorAction SilentlyContinue)) {
+            Write-Error "$tool is required but could not be installed. Aborting."
+            exit 1
+        }
+    }
 
     Write-Success "Git: $(git --version)"
     Write-Success "Chezmoi: $(chezmoi --version)"
@@ -263,22 +309,22 @@ try {
     }
 
     # 7. Final status
-    Write-Host "`n╔══════════════════════════════════════════════════════════════╗" -ForegroundColor Cyan
-    Write-Host "║  OpenCode Dotfiles Sync — Setup Complete                     ║" -ForegroundColor Cyan
-    Write-Host "╠══════════════════════════════════════════════════════════════╣" -ForegroundColor Cyan
-    Write-Host "║  OS:              Windows $([Environment]::OSVersion.Version) ║" -ForegroundColor Cyan
-    Write-Host "║  Source:          $ChezmoiSourceDir                         ║" -ForegroundColor Cyan
-    Write-Host "║  Chezmois:        $(chezmoi --version)                         ║" -ForegroundColor Cyan
-    Write-Host "║  Age:             $(age --version)                             ║" -ForegroundColor Cyan
-    Write-Host "║  Private key:     ✅ Found                                     ║" -ForegroundColor Cyan
-    Write-Host "║  Config applied:  ✅ Success                                   ║" -ForegroundColor Cyan
-    Write-Host "║  Secrets:         ✅ Decrypted                                 ║" -ForegroundColor Cyan
+    Write-Host "`n+==============================================================+" -ForegroundColor Cyan
+    Write-Host "|  OpenCode Dotfiles Sync - Setup Complete                     |" -ForegroundColor Cyan
+    Write-Host "+==============================================================+" -ForegroundColor Cyan
+    Write-Host "|  OS:              Windows $([Environment]::OSVersion.Version) |" -ForegroundColor Cyan
+    Write-Host "|  Source:          $ChezmoiSourceDir                         |" -ForegroundColor Cyan
+    Write-Host "|  Chezmois:        $(chezmoi --version)                         |" -ForegroundColor Cyan
+    Write-Host "|  Age:             $(age --version)                             |" -ForegroundColor Cyan
+    Write-Host "|  Private key:     OK Found                                     |" -ForegroundColor Cyan
+    Write-Host "|  Config applied:  OK Success                                   |" -ForegroundColor Cyan
+    Write-Host "|  Secrets:         OK Decrypted                                 |" -ForegroundColor Cyan
     $skillCount = if (Test-Path $skillsDir) { (Get-ChildItem $skillsDir -Directory).Count } else { 0 }
-    Write-Host "║  Skills:          $skillCount installed                        ║" -ForegroundColor Cyan
-    Write-Host "╚═════════════════════════════════════════════════════════════╝" -ForegroundColor Cyan
+    Write-Host "|  Skills:          $skillCount installed                        |" -ForegroundColor Cyan
+    Write-Host "+=============================================================+" -ForegroundColor Cyan
 
     Write-Warning "Manual steps required in OpenCode:"
-    Write-Host "  1. Run '/mcps' → select 'tavily' → complete OAuth sign-in"
+    Write-Host "  1. Run '/mcps' -> select 'tavily' -> complete OAuth sign-in"
     Write-Host "  2. Run 'opencode mcp auth tinyfish' if needed"
 
     if ($allGood) {
