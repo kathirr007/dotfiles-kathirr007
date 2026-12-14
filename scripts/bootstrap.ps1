@@ -1,4 +1,4 @@
-﻿<#
+<#
 .SYNOPSIS
     OpenCode Dotfiles Sync — Universal Bootstrap (Windows)
     Clones repo to a temp dir, installs it as the persistent chezmoi source, installs
