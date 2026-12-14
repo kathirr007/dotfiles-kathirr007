@@ -72,7 +72,7 @@ This repo manages OpenCode configuration (MCP servers, skills, web search fallba
 │   └── ...
 ├── agents/skills/               # 18 OpenCode skills
 ├── scripts/
-│   ├── bootstrap.sh              # Universal bootstrap (Linux/macOS)
+│   ├── bootstrap.sh              # Universal bootstrap (Linux/macOS/Termux)
 │   ├── bootstrap.ps1             # Universal bootstrap (Windows)
 │   ├── setup-opencode-secondary.ps1  # Secondary Windows drive setup
 │   └── setup-opencode-secondary.sh   # Linux/macOS secondary setup
@@ -232,14 +232,14 @@ chezmoi apply --source "<repo-root>" --destination "K:\Users\Admin" -v
 
 ### Scripts
 
-- `scripts/bootstrap.sh` — **Universal bootstrap (Linux/macOS)** — clones repo, installs prerequisites, provisions age key, applies config
-- `scripts/bootstrap.ps1` — **Universal bootstrap (Windows)** — same as above for Windows
+- `scripts/bootstrap.sh` — **Universal bootstrap (Linux/macOS/Termux)** — clones repo, installs prerequisites, provisions age key, backs up the existing OpenCode config, applies config
+- `scripts/bootstrap.ps1` — **Universal bootstrap (Windows)** — same as above with `-Keep`/`-Merge`/`-Restore`/`-BackupOnly`/`-ListBackups`/`-SkipBackup` options
 - `scripts/setup-opencode-secondary.ps1` — Windows secondary drive setup with verification
 - `scripts/setup-opencode-secondary.sh` — Linux/macOS secondary setup
 
 ### 8️⃣ One-Command Bootstrap (Easiest)
 
-**Linux/macOS:**
+**Linux/macOS/Termux:**
 ```bash
 curl -fsSL https://raw.githubusercontent.com/kathirr007/dotfiles-kathirr007/main/scripts/bootstrap.sh | bash
 ```
@@ -250,11 +250,25 @@ irm https://raw.githubusercontent.com/kathirr007/dotfiles-kathirr007/main/script
 ```
 
 > **What the bootstrap does automatically:**
-> 1. Detects OS and installs prerequisites (git, chezmoi, age)
+> 1. Detects the package manager (apt, dnf, pacman, brew, Termux `pkg`, or winget/choco/scoop on Windows) and installs prerequisites (git, chezmoi, age) — with a manual install guide if something cannot be installed
 > 2. Clones this repository
 > 3. Helps you provision the private `identity.age` key (paste, password manager, or copy)
-> 4. Initializes chezmoi and applies all OpenCode configuration
-> 3. Verifies all components (configs, secrets, skills, MCP servers)
-> 4. Outputs a status report with manual steps needed
+> 4. Backs up your existing `~/.config/opencode` before touching it
+> 5. Initializes chezmoi and applies all OpenCode configuration
+> 6. Offers to merge or restore the previous config, then verifies all components (configs, secrets, skills, MCP servers)
+> 7. Outputs a status report with manual steps needed and leaves the terminal open
 
-> **Prerequisites for bootstrap:** Internet access, admin/sudo for package installs, and the private `identity.age` key (from password manager or primary machine).
+**Config backup options** (`bootstrap.sh` flags; when piping use `bash -s -- --merge` etc. `bootstrap.ps1` has the equivalent `-Keep`, `-Merge`, `-Restore [-RestoreDir <dir>]`, `-BackupOnly`, `-ListBackups`, `-SkipBackup`):
+
+| Option | Effect |
+|---|---|
+| `--keep` | Keep the newly applied config (skip the post-apply prompt) |
+| `--merge` | Merge the backed-up config into the new one (restores local-only files, deep-merges `opencode.json`) |
+| `--restore [dir]` | Restore a backup and exit (latest by default) |
+| `--backup-only` | Back up the current config and exit |
+| `--list-backups` | List available backups |
+| `--skip-backup` | Do not back up before applying |
+
+> Backups are stored in `~/.local/share/opencode-backups` (Linux/macOS/Termux) or `%LOCALAPPDATA%\opencode-backups` (Windows).
+
+> **Prerequisites for bootstrap:** Internet access, admin/sudo for package installs (not needed on Termux), and the private `identity.age` key (from password manager or primary machine).

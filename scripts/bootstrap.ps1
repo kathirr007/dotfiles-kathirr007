@@ -3,14 +3,23 @@
     OpenCode Dotfiles Sync - Universal Bootstrap (Windows)
     Clones repo to a temp dir, installs it as the persistent chezmoi source, installs
     prerequisites, provisions the age key, and applies the config.
+    An existing OpenCode config is backed up before applying and can be
+    merged or restored afterwards (see parameters below).
     Run: irm https://raw.githubusercontent.com/kathirr007/dotfiles-kathirr007/main/scripts/bootstrap.ps1 | iex
-    Or: .\scripts\bootstrap.ps1 (from cloned repo)
+    Or: .\scripts\bootstrap.ps1 [-Merge] (from cloned repo)
 #>
 
 param(
     [switch]$SkipKeyProvision,
     [string]$RepoUrl = "https://github.com/kathirr007/dotfiles-kathirr007.git",
-    [string]$RepoBranch = "main"
+    [string]$RepoBranch = "main",
+    [switch]$SkipBackup,
+    [switch]$Keep,
+    [switch]$Merge,
+    [switch]$Restore,
+    [string]$RestoreDir,
+    [switch]$BackupOnly,
+    [switch]$ListBackups
 )
 
 # Clone into a fresh temp directory first, then install it as the chezmoi source
@@ -23,6 +32,11 @@ $ChezmoiSourceDir = $env:CHEZMOI_SOURCE_DIR
 if (-not $ChezmoiSourceDir) {
     $ChezmoiSourceDir = Join-Path $env:LOCALAPPDATA "chezmoi"
 }
+
+# OpenCode config backup / merge settings.
+$OpencodeConfigDir = Join-Path $env:USERPROFILE ".config\opencode"
+$BackupRoot = Join-Path $env:LOCALAPPDATA "opencode-backups"
+$LatestBackup = $null
 
 function Remove-TempRepo {
     if (Test-Path $TempRoot) {
@@ -265,8 +279,167 @@ function Provision-IdentityKey {
     }
 }
 
+# --- OpenCode config backup / restore / merge --------------------------------
+
+function Merge-JsonObject {
+    param($Base, $Override)
+    if ($Base -is [System.Management.Automation.PSCustomObject] -and $Override -is [System.Management.Automation.PSCustomObject]) {
+        $result = [ordered]@{}
+        foreach ($p in $Base.PSObject.Properties) { $result[$p.Name] = $p.Value }
+        foreach ($p in $Override.PSObject.Properties) {
+            if ($result.Contains($p.Name)) {
+                $result[$p.Name] = Merge-JsonObject -Base $result[$p.Name] -Override $p.Value
+            } else {
+                $result[$p.Name] = $p.Value
+            }
+        }
+        return [PSCustomObject]$result
+    }
+    return $Override
+}
+
+function Backup-OpenCodeConfig {
+    if (-not (Test-Path $OpencodeConfigDir)) {
+        Write-Info "No existing OpenCode config at $OpencodeConfigDir - nothing to back up."
+        return
+    }
+    $dest = Join-Path $BackupRoot (Get-Date -Format "yyyyMMdd-HHmmss")
+    New-Item -ItemType Directory -Path $dest -Force | Out-Null
+    Get-ChildItem -Path $OpencodeConfigDir -Force | Copy-Item -Destination $dest -Recurse -Force
+    $script:LatestBackup = $dest
+    Write-Success "Existing OpenCode config backed up to: $dest"
+}
+
+function Restore-OpenCodeConfig {
+    param([string]$Dir)
+    if (-not (Test-Path $Dir)) {
+        Write-Error "Backup directory not found: $Dir"
+        return $false
+    }
+    # Never lose the current config: keep a safety copy first.
+    if (Test-Path $OpencodeConfigDir) {
+        $safety = Join-Path $BackupRoot ("pre-restore-" + (Get-Date -Format "yyyyMMdd-HHmmss"))
+        New-Item -ItemType Directory -Path $safety -Force | Out-Null
+        Get-ChildItem -Path $OpencodeConfigDir -Force | Copy-Item -Destination $safety -Recurse -Force
+        Write-Info "Current config saved to: $safety"
+    }
+    Remove-Item -Path $OpencodeConfigDir -Recurse -Force -ErrorAction SilentlyContinue
+    New-Item -ItemType Directory -Path $OpencodeConfigDir -Force | Out-Null
+    Get-ChildItem -Path $Dir -Force | Copy-Item -Destination $OpencodeConfigDir -Recurse -Force
+    Write-Success "OpenCode config restored from: $Dir"
+    Write-Warning "Note: a later 'chezmoi apply' will overwrite files managed by the repo."
+    return $true
+}
+
+function Restore-DefaultBackup {
+    $dir = $RestoreDir
+    if (-not $dir) {
+        if (-not (Test-Path $BackupRoot)) {
+            Write-Error "No backups found in $BackupRoot"
+            return $false
+        }
+        $latest = Get-ChildItem -Path $BackupRoot -Directory | Where-Object { $_.Name -match '^\d{8}-\d{6}$' } | Sort-Object Name -Descending | Select-Object -First 1
+        if (-not $latest) {
+            Write-Error "No backups found in $BackupRoot"
+            return $false
+        }
+        $dir = $latest.FullName
+    }
+    return Restore-OpenCodeConfig -Dir $dir
+}
+
+function Show-OpenCodeBackups {
+    if (-not (Test-Path $BackupRoot)) {
+        Write-Info "No backups found (missing $BackupRoot)"
+        return
+    }
+    Write-Host "OpenCode config backups in ${BackupRoot}:"
+    $dirs = Get-ChildItem -Path $BackupRoot -Directory | Sort-Object Name -Descending
+    if (-not $dirs) {
+        Write-Info "  (none)"
+        return
+    }
+    foreach ($d in $dirs) {
+        Write-Host "  $($d.Name)"
+    }
+}
+
+function Merge-OpenCodeConfig {
+    param([string]$Dir)
+    if (-not (Test-Path $Dir)) {
+        Write-Error "Backup directory not found: $Dir"
+        return $false
+    }
+
+    # 1. Bring back files that only exist in the backup (plugins, local data...).
+    # Use .NET enumeration: Get-ChildItem returns long paths, which would break
+    # the relative-path math when $Dir is given as an 8.3 short path.
+    $restored = 0
+    $files = [System.IO.Directory]::GetFiles($Dir, '*', [System.IO.SearchOption]::AllDirectories)
+    foreach ($src in $files) {
+        $rel = $src.Substring($Dir.Length).TrimStart('\', '/')
+        $dst = Join-Path $OpencodeConfigDir $rel
+        if (-not (Test-Path $dst)) {
+            New-Item -ItemType Directory -Path (Split-Path $dst) -Force | Out-Null
+            Copy-Item -LiteralPath $src -Destination $dst -Force
+            Write-Info "  restored: $rel"
+            $restored++
+        }
+    }
+    Write-Success "Restored $restored file(s) that were missing from the new config"
+
+    # 2. Deep-merge opencode.json: repo values win, local-only keys are kept.
+    $bak = Join-Path $Dir "opencode.json"
+    $new = Join-Path $OpencodeConfigDir "opencode.json"
+    if ((Test-Path $bak) -and (Test-Path $new)) {
+        try {
+            $b = Get-Content $bak -Raw | ConvertFrom-Json
+            $n = Get-Content $new -Raw | ConvertFrom-Json
+            $merged = Merge-JsonObject -Base $b -Override $n
+            $json = $merged | ConvertTo-Json -Depth 100
+            # UTF8 without BOM - a BOM breaks JSON parsers.
+            [System.IO.File]::WriteAllText($new, $json, (New-Object System.Text.UTF8Encoding($false)))
+            Write-Success "Merged opencode.json (repo values win, local-only keys kept)"
+        } catch {
+            Write-Warning "Could not merge opencode.json ($($_.Exception.Message)). Backup kept at: $bak"
+        }
+    }
+    Write-Warning "Note: a later 'chezmoi apply' will overwrite files managed by the repo."
+}
+
+function Confirm-ConfigDecision {
+    if (-not $LatestBackup) { return }
+    if ($Keep -or $SkipBackup) { return }
+    if ($Merge) {
+        Merge-OpenCodeConfig -Dir $LatestBackup | Out-Null
+        return
+    }
+    if ($Host.Name -ne 'ConsoleHost' -or [Console]::IsInputRedirected) {
+        Write-Info "Non-interactive run: keeping the new config. Backup at: $LatestBackup"
+        return
+    }
+    Write-Warning "An existing OpenCode config was backed up to: $LatestBackup"
+    Write-Host "What do you want to do with it?"
+    Write-Host "  1) Keep the newly applied config (default)"
+    Write-Host "  2) Merge the backup into the new config (keeps local-only files and keys)"
+    Write-Host "  3) Restore the backup (undo the applied config)"
+    $choice = Read-Host "Choose [1-3]"
+    switch ($choice) {
+        '2' { Merge-OpenCodeConfig -Dir $LatestBackup | Out-Null }
+        '3' { Restore-OpenCodeConfig -Dir $LatestBackup | Out-Null }
+        default { Write-Info "Keeping the newly applied config." }
+    }
+}
+
 # Main
 try {
+    if ($ListBackups) { Show-OpenCodeBackups; return }
+    if ($BackupOnly) { Backup-OpenCodeConfig; return }
+    if ($Restore) {
+        if (-not (Restore-DefaultBackup)) { Write-Error "Restore failed" }
+        return
+    }
+
     Write-Header "OpenCode Dotfiles Sync - Bootstrap (Windows)"
 
     # 1. Install prerequisites
@@ -306,12 +479,21 @@ try {
     Move-Item -Path $RepoDir -Destination $ChezmoiSourceDir
     Write-Success "Source directory: $ChezmoiSourceDir"
 
-    # 5. Initialize and apply chezmoi
+    # 5. Back up the existing OpenCode config, then initialize and apply chezmoi
+    if ($SkipBackup) {
+        Write-Info "Skipping backup of the existing OpenCode config (-SkipBackup)."
+    } else {
+        Backup-OpenCodeConfig
+    }
+
     Write-Step "Initializing chezmoi..."
     chezmoi init --source $ChezmoiSourceDir --destination $env:USERPROFILE --apply=false
 
     Write-Step "Applying configuration..."
     chezmoi apply --source $ChezmoiSourceDir --destination $env:USERPROFILE -v
+
+    # Offer to merge or restore the config backed up before applying.
+    Confirm-ConfigDecision
 
     # 6. Verify
     Write-Step "Verifying installation..."
@@ -356,6 +538,10 @@ try {
     $skillCount = if (Test-Path $skillsDir) { (Get-ChildItem $skillsDir -Directory).Count } else { 0 }
     Write-Host "|  Skills:          $skillCount installed                        |" -ForegroundColor Cyan
     Write-Host "+=============================================================+" -ForegroundColor Cyan
+
+    if ($LatestBackup) {
+        Write-Info "Previous config backup: $LatestBackup"
+    }
 
     Write-Warning "Manual steps required in OpenCode:"
     Write-Host "  1. Run '/mcps' -> select 'tavily' -> complete OAuth sign-in"
