@@ -93,6 +93,49 @@ install_pkg() {
     esac
 }
 
+# Print manual install steps when a required tool could not be installed.
+print_install_guide() {
+    local missing=("$@")
+    local mgr tool
+    mgr=$(detect_pkg_mgr)
+    echo
+    print_warning "These tools are required but could not be installed automatically: ${missing[*]}"
+    print_warning "Install them manually using one of the options below, then re-run this bootstrap."
+    for tool in "${missing[@]}"; do
+        echo
+        echo "Install '$tool':"
+        case "$tool" in
+            git)
+                case "$mgr" in
+                    apt) echo "  sudo apt install -y git" ;;
+                    dnf|yum) echo "  sudo $mgr install -y git" ;;
+                    pacman) echo "  sudo pacman -S git" ;;
+                    zypper) echo "  sudo zypper install -y git" ;;
+                    brew) echo "  brew install git" ;;
+                esac
+                echo "  Or download from https://git-scm.com/downloads"
+                ;;
+            chezmoi)
+                echo "  brew install chezmoi"
+                echo '  sh -c "$(curl -fsLS get.chezmoi.io)" -- -b "$HOME/.local/bin"'
+                echo "  Or download from https://github.com/twpayne/chezmoi/releases"
+                ;;
+            age)
+                case "$mgr" in
+                    apt) echo "  sudo apt install -y age" ;;
+                    dnf|yum) echo "  sudo $mgr install -y age" ;;
+                    pacman) echo "  sudo pacman -S age" ;;
+                    zypper) echo "  sudo zypper install -y age" ;;
+                    brew) echo "  brew install age" ;;
+                esac
+                echo "  Or download from https://github.com/FiloSottile/age/releases"
+                ;;
+        esac
+    done
+    echo
+    print_info "Tip: open a new terminal afterwards so PATH changes take effect."
+}
+
 # Provision identity.age from password manager or prompt
 provision_identity_key() {
     local key_path="$HOME/.config/age/identity.age"
@@ -108,12 +151,12 @@ provision_identity_key() {
     echo "  2) Load from Bitwarden/1Password/LastPass (if CLI available)"
     echo "  3) Copy from another machine via scp/USB"
     echo "  4) Skip for now (will fail at chezmoi apply)"
-    read -rp "Choose [1-4]: " choice
+    read -rp "Choose [1-4]: " choice </dev/tty
 
     case "$choice" in
         1)
             print_info "Paste the full key (starts with AGE-SECRET-KEY-1...):"
-            read -rp "> " key
+            read -rp "> " key </dev/tty
             if [[ ! "$key" =~ ^AGE-SECRET-KEY-1 ]]; then
                 print_error "Invalid key format (must start with AGE-SECRET-KEY-1)"
                 return 1
@@ -156,7 +199,7 @@ provision_identity_key() {
             ;;
         3)
             print_info "Copy identity.age from another machine, then press Enter..."
-            read -rp "Press Enter when done..."
+            read -rp "Press Enter when done..." </dev/tty
             if [[ ! -f "$HOME/.config/age/identity.age" ]]; then
                 print_error "File not found at ~/.config/age/identity.age"
                 return 1
@@ -183,6 +226,17 @@ main() {
     install_pkg chezmoi
     install_pkg age
 
+    # Abort with a manual install guide if any prerequisite is still missing.
+    local missing=()
+    local tool
+    for tool in git chezmoi age; do
+        command -v "$tool" &>/dev/null || missing+=("$tool")
+    done
+    if (( ${#missing[@]} )); then
+        print_install_guide "${missing[@]}"
+        return 1
+    fi
+
     print_success "Git: $(git --version)"
     print_success "Chezmoi: $(chezmoi --version)"
     print_success "Age: $(age --version)"
@@ -195,7 +249,7 @@ main() {
     # 3. Provision private age key
     provision_identity_key || {
         print_error "Failed to provision identity.age. Cannot continue."
-        exit 1
+        return 1
     }
 
     # 4. Install the cloned repo as chezmoi's persistent source directory
@@ -210,10 +264,10 @@ main() {
 
     # 5. Initialize and apply chezmoi
     print_step "Initializing chezmoi..."
-    chezmoi init --source "$CHEZMOI_SOURCE_DIR" --destination "$HOME" --apply=false
+    chezmoi init --source "$CHEZMOI_SOURCE_DIR" --destination "$HOME" --apply=false || print_error "chezmoi init reported errors"
 
     print_step "Applying configuration..."
-    chezmoi apply --source "$CHEZMOI_SOURCE_DIR" --destination "$HOME" -v
+    chezmoi apply --source "$CHEZMOI_SOURCE_DIR" --destination "$HOME" -v || print_error "chezmoi apply reported errors (see above)"
 
     # 6. Verify
     print_step "Verifying installation..."
@@ -253,11 +307,12 @@ main() {
 
     if [[ "$all_good" == true ]]; then
         print_success "Bootstrap completed successfully!"
-        exit 0
     else
         print_error "Some components failed. Check output above."
-        exit 1
+        return 1
     fi
+    echo
+    print_info "Done. You can close this terminal."
 }
 
 main "$@"
