@@ -124,6 +124,41 @@ function Install-Package {
     }
 }
 
+function Write-InstallGuide {
+    param([string[]]$Tools)
+    Write-Host ""
+    Write-Warning "These tools are required but could not be installed automatically: $($Tools -join ', ')"
+    Write-Warning "Install them manually using one of the options below, then re-run this bootstrap."
+    foreach ($tool in $Tools) {
+        Write-Host ""
+        Write-Host "Install '$tool':" -ForegroundColor Cyan
+        switch ($tool) {
+            'git' {
+                Write-Host "  winget install --id Git.Git --accept-source-agreements --accept-package-agreements"
+                Write-Host "  choco install git -y"
+                Write-Host "  Or download from https://git-scm.com/download/win"
+            }
+            'chezmoi' {
+                Write-Host "  winget install --id twpayne.chezmoi --accept-source-agreements --accept-package-agreements"
+                Write-Host "  choco install chezmoi -y"
+                Write-Host "  scoop install chezmoi"
+                Write-Host "  Or download from https://github.com/twpayne/chezmoi/releases"
+            }
+            'age' {
+                Write-Host "  winget install --id FiloSottile.age --accept-source-agreements --accept-package-agreements"
+                Write-Host "  choco install age.portable -y"
+                Write-Host "  scoop install age"
+                Write-Host "  Or download from https://github.com/FiloSottile/age/releases"
+            }
+        }
+    }
+    Write-Host ""
+    Write-Host "Tips:" -ForegroundColor Gray
+    Write-Host "  - Chocolatey installs usually need an elevated (Administrator) terminal." -ForegroundColor Gray
+    Write-Host "  - Add the install directory to PATH if the command is still not found." -ForegroundColor Gray
+    Write-Host "  - Open a NEW terminal afterwards so PATH changes take effect." -ForegroundColor Gray
+}
+
 function Provision-IdentityKey {
     param([switch]$Skip)
     if ($Skip) {
@@ -240,11 +275,10 @@ try {
     Install-Package chezmoi -WingetId "twpayne.chezmoi" -ChocoId "chezmoi" -ScoopId "chezmoi"
     Install-Package age -WingetId "FiloSottile.age" -ChocoId "age.portable" -ScoopId "age"
 
-    foreach ($tool in @('git', 'chezmoi', 'age')) {
-        if (-not (Get-Command $tool -ErrorAction SilentlyContinue)) {
-            Write-Error "$tool is required but could not be installed. Aborting."
-            exit 1
-        }
+    $missing = @('git', 'chezmoi', 'age') | Where-Object { -not (Get-Command $_ -ErrorAction SilentlyContinue) }
+    if ($missing) {
+        Write-InstallGuide -Tools $missing
+        exit 1
     }
 
     Write-Success "Git: $(git --version)"
