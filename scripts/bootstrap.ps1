@@ -278,7 +278,7 @@ try {
     $missing = @('git', 'chezmoi', 'age') | Where-Object { -not (Get-Command $_ -ErrorAction SilentlyContinue) }
     if ($missing) {
         Write-InstallGuide -Tools $missing
-        exit 1
+        return
     }
 
     Write-Success "Git: $(git --version)"
@@ -293,7 +293,7 @@ try {
     # 3. Provision private age key
     if (-not (Provision-IdentityKey -Skip:$SkipKeyProvision)) {
         Write-Error "Failed to provision identity.age. Cannot continue."
-        exit 1
+        return
     }
 
     # 4. Install the cloned repo as the persistent chezmoi source directory
@@ -361,12 +361,12 @@ try {
     Write-Host "  1. Run '/mcps' -> select 'tavily' -> complete OAuth sign-in"
     Write-Host "  2. Run 'opencode mcp auth tinyfish' if needed"
 
+    # Use return instead of exit: when the script is run via 'irm | iex',
+    # exit would close the user's terminal instead of just ending the script.
     if ($allGood) {
         Write-Success "Bootstrap completed successfully!"
-        exit 0
     } else {
         Write-Error "Some components failed. Check output above."
-        exit 1
     }
 } finally {
     Remove-TempRepo
