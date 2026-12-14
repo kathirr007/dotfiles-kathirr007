@@ -1,1 +1,4 @@
 * text=auto
+
+# age-encrypted secrets are binary; never convert line endings
+*.age -text
