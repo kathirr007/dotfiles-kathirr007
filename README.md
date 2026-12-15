@@ -75,7 +75,11 @@ This repo manages OpenCode configuration (MCP servers, skills, web search fallba
 │   ├── bootstrap.sh              # Universal bootstrap (Linux/macOS/Termux)
 │   ├── bootstrap.ps1             # Universal bootstrap (Windows)
 │   ├── setup-opencode-secondary.ps1  # Secondary Windows drive setup
-│   └── setup-opencode-secondary.sh   # Linux/macOS secondary setup
+│   ├── setup-opencode-secondary.sh   # Linux/macOS secondary setup
+│   ├── setup-search-configs.js   # Cross-platform 4-provider search setup (Node.js core)
+│   ├── setup-search-configs.sh   # Linux/macOS/Termux launcher (installs Node if missing)
+│   ├── setup-search-configs.ps1  # Windows launcher (installs Node if missing)
+│   └── setup-search-configs.bat  # Windows double-click launcher
 ├── .config/age/                 # Local only (gitignored)
 │   ├── identity.age             # Private key (decrypts secrets) — COPY TO NEW MACHINES
 │   └── recipient.age            # Public key (encrypts secrets)
@@ -236,6 +240,8 @@ chezmoi apply --source "<repo-root>" --destination "K:\Users\Admin" -v
 - `scripts/bootstrap.ps1` — **Universal bootstrap (Windows)** — same as above with `-Keep`/`-Merge`/`-Restore`/`-BackupOnly`/`-ListBackups`/`-SkipBackup` options
 - `scripts/setup-opencode-secondary.ps1` — Windows secondary drive setup with verification
 - `scripts/setup-opencode-secondary.sh` — Linux/macOS secondary setup
+- `scripts/setup-search-configs.js` — **Standalone, cross-platform search setup core** — configures the four search MCP servers (Exa, TinyFish, Tavily, Parallel) across 12 AI tools with multiselect and optional API keys
+- `scripts/setup-search-configs.sh` / `.ps1` / `.bat` — launchers that install Node.js 16+ if missing, then run the core script
 
 ### 8️⃣ One-Command Bootstrap (Easiest)
 
@@ -272,3 +278,68 @@ irm https://raw.githubusercontent.com/kathirr007/dotfiles-kathirr007/main/script
 > Backups are stored in `~/.local/share/opencode-backups` (Linux/macOS/Termux) or `%LOCALAPPDATA%\opencode-backups` (Windows).
 
 > **Prerequisites for bootstrap:** Internet access, admin/sudo for package installs (not needed on Termux), and the private `identity.age` key (from password manager or primary machine).
+
+---
+
+## Search Provider Setup (standalone, all four search configs, all major AI tools)
+
+This is a **standalone** alternative to the chezmoi-backed sync above. It reads/writes each tool's own config directly, with **no chezmoi, age, or repo-template dependency**. It configures the four MCP servers used for web access: **Exa, TinyFish, Tavily and Parallel**. API keys are optional — every provider also works keyless (free tier) or via OAuth.
+
+**Supported tools** (`--list-tools` prints their config paths):
+
+| Tool id | Tool | Config file | Root key |
+|---|---|---|---|
+| `opencode` | OpenCode | `~/.config/opencode/opencode.json` | `mcp.servers` |
+| `claude-code` | Claude Code | `~/.claude.json` | `mcpServers` |
+| `claude-desktop` | Claude Desktop | platform config dir | `mcpServers` |
+| `cursor` | Cursor | `~/.cursor/mcp.json` | `mcpServers` |
+| `copilot-cli` | Copilot CLI | `~/.copilot/mcp-config.json` | `mcpServers` |
+| `copilot-vscode` | Copilot in VS Code | user `Code/User/mcp.json` | `servers` |
+| `codex` | OpenAI Codex / ChatGPT | `~/.codex/config.toml` | `[mcp_servers.*]` |
+| `kiro-cli` | Kiro CLI / IDE | `~/.kiro/settings/mcp.json` | `mcpServers` |
+| `antigravity` | Google Antigravity | `~/.gemini/config/mcp_config.json` | `mcpServers` |
+| `gemini-cli` | Gemini CLI | `~/.gemini/settings.json` | `mcpServers` |
+| `windsurf` | Windsurf Cascade | `~/.codeium/windsurf/mcp_config.json` | `mcpServers` |
+| `cline` | Cline | `~/.cline/data/settings/cline_mcp_settings.json` | `mcpServers` |
+
+**Run it (the launcher checks/installs Node.js first):**
+
+```bash
+# Linux / macOS / Termux
+./scripts/setup-search-configs.sh
+curl -fsSL https://raw.githubusercontent.com/kathirr007/dotfiles-kathirr007/main/scripts/setup-search-configs.sh | bash
+```
+
+```powershell
+# Windows
+.\scripts\setup-search-configs.ps1
+irm https://raw.githubusercontent.com/kathirr007/dotfiles-kathirr007/main/scripts/setup-search-configs.ps1 | iex
+# Or double-click scripts\setup-search-configs.bat
+```
+
+**Flow:** multiselect which tools → multiselect which providers → for each provider choose how to supply the key (all optional) → back up each touched config → merge only the four server entries → verify.
+
+**Key-source options per provider:**
+
+| Option | What it does |
+|---|---|
+| Paste inline | Hidden prompt; key goes to `~/.config/ai-search-setup/secrets/<provider>-api-key` (mode `0600`). OpenCode gets `{file:secrets/...}`; other tools get the value in their own config (mode `0600` on Unix) |
+| Read from a file | Copies the key from a path you give into the central secret store |
+| Environment variable | Uses the tool's native syntax (`{env:VAR}`, `${VAR}`, `${env:VAR}`); Codex uses `env_http_headers` / `bearer_token_env_var`; can persist to shell profile / Windows user environment |
+| Password manager CLI | Retrieves via `op read` (1Password) or `bw get password` (Bitwarden) |
+| Keep existing | Leaves the current provider entry untouched |
+| No key / OAuth | Keyless free tier; Exa enables OAuth in OpenCode, Tavily uses `/mcps` sign-in |
+
+**Non-interactive examples:**
+
+```bash
+# Configure 3 tools, two providers, no prompts
+node scripts/setup-search-configs.js --tools opencode,claude-code,cursor \
+  --only exa,tavily --source exa=env:EXA_API_KEY --source tavily=none --yes
+
+# One key from a file, another persisted to the environment
+node scripts/setup-search-configs.js --tools codex,kiro-cli --only exa,tinyfish \
+  --source exa=file:~/keys/exa.key --source tinyfish=env:TINYFISH_API_KEY --persist-env --yes
+```
+
+> Notes: every existing config is backed up to `~/.config/ai-search-setup/backups/<timestamp>/<tool>/` before a merge, so unrelated settings are preserved. Tools without native env-var expansion (Claude Desktop, Gemini CLI, Cline) receive the resolved key as a literal value in their config file — keep that file private. Restart each tool afterwards; Tavily/Exa may still need an OAuth sign-in.
