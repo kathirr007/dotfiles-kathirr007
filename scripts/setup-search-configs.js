@@ -363,6 +363,10 @@ Options:
   --persist-env            Persist env: values into your shell profile / user env
   -y, --yes                Select all tools & providers, no prompts
 
+Interactive selection reads from the terminal even when launched through a pipe
+(curl ... | bash / irm ... | iex). At least one option must be selected in both
+multiselect steps before the flow continues.
+
 Examples:
   # Fully interactive
   node setup-search-configs.js
@@ -471,65 +475,114 @@ function getPath(obj, keys) {
 
 // ---------------------------------------------------------------------------
 // Interactive prompts
+// Under `curl ... | bash` / `irm ... | iex`, stdin is the piped script, not the
+// terminal. Always read answers from a real TTY (/dev/tty on Unix) when one is
+// available so interactive selection works in piped launches too.
 // ---------------------------------------------------------------------------
-function ask(question) {
+const tty = require('tty');
+
+function openInput() {
+  if (process.stdin.isTTY) return { stream: process.stdin, owned: false };
+  if (process.platform !== 'win32') {
+    try {
+      const fd = fs.openSync('/dev/tty', 'r');
+      const stream = new tty.ReadStream(fd);
+      stream.isTTY = true;
+      return { stream, owned: true, fd };
+    } catch (_) {
+      /* no controlling terminal - fall through */
+    }
+  }
+  return { stream: process.stdin, owned: false };
+}
+
+function closeInput(io) {
+  if (!io.owned) return;
+  try {
+    io.stream.pause();
+  } catch (_) {}
+  try {
+    fs.closeSync(io.fd);
+  } catch (_) {}
+}
+
+function supportsRaw(io) {
+  return !!(io.stream.isTTY && typeof io.stream.setRawMode === 'function');
+}
+
+function askOn(io, question) {
   return new Promise((resolve) => {
-    const rl = readline.createInterface({ input: process.stdin, output: process.stdout });
-    rl.question(question, (answer) => {
+    let done = false;
+    const rl = readline.createInterface({ input: io.stream, output: process.stdout });
+    const finish = (value) => {
+      if (done) return;
+      done = true;
       rl.close();
-      resolve(String(answer).trim());
-    });
+      resolve(value);
+    };
+    rl.question(question, (answer) => finish(String(answer).trim()));
+    rl.on('close', () => finish(''));
   });
 }
 
-function askHidden(question) {
-  if (!process.stdin.isTTY) {
-    log.warn('No TTY available - the key will be echoed on screen.');
+async function ask(question) {
+  const io = openInput();
+  try {
+    return await askOn(io, question);
+  } finally {
+    closeInput(io);
+  }
+}
+
+async function askHidden(question) {
+  const io = openInput();
+  if (!supportsRaw(io)) {
+    closeInput(io);
+    log.warn('No interactive TTY available - the key will be echoed on screen.');
     return ask(question);
   }
-  return new Promise((resolve) => {
-    const out = process.stdout;
-    let value = '';
-    out.write(question);
-    readline.emitKeypressEvents(process.stdin);
-    process.stdin.resume();
-    process.stdin.setRawMode(true);
-    const finish = () => {
-      process.stdin.setRawMode(false);
-      process.stdin.pause();
-      process.stdin.removeListener('keypress', onKey);
-      out.write('\n');
-      resolve(value.trim());
-    };
-    const onKey = (str, key) => {
-      if (key && key.ctrl && key.name === 'c') return finish();
-      if (key && (key.name === 'return' || key.name === 'enter')) return finish();
-      if (key && key.name === 'backspace') {
-        value = value.slice(0, -1);
-        return;
-      }
-      if (key && key.ctrl) return;
-      if (typeof str === 'string' && str.length > 0) value += str;
-    };
-    process.stdin.on('keypress', onKey);
-  });
+  try {
+    return await new Promise((resolve) => {
+      const out = process.stdout;
+      const stream = io.stream;
+      let value = '';
+      out.write(question);
+      readline.emitKeypressEvents(stream);
+      stream.resume();
+      stream.setRawMode(true);
+      const finish = () => {
+        try {
+          stream.setRawMode(false);
+        } catch (_) {}
+        stream.pause();
+        stream.removeListener('keypress', onKey);
+        out.write('\n');
+        resolve(value.trim());
+      };
+      const onKey = (str, key) => {
+        if (key && key.ctrl && key.name === 'c') return finish();
+        if (key && (key.name === 'return' || key.name === 'enter')) return finish();
+        if (key && key.name === 'backspace') {
+          value = value.slice(0, -1);
+          return;
+        }
+        if (key && key.ctrl) return;
+        if (typeof str === 'string' && str.length > 0) value += str;
+      };
+      stream.on('keypress', onKey);
+    });
+  } finally {
+    closeInput(io);
+  }
 }
 
-function multiSelect(title, items, preselected = []) {
-  if (!process.stdin.isTTY) {
-    console.log(title);
-    items.forEach((it, i) => console.log(`  ${i + 1}) ${it.name}  ${C.gray}${it.id}${C.reset}`));
-    return ask('Enter numbers separated by commas (blank = none): ').then((answer) => {
-      const set = new Set(
-        answer.split(/[,\s]+/).filter(Boolean).map((n) => parseInt(n, 10) - 1).filter((i) => i >= 0 && i < items.length)
-      );
-      return items.filter((_, i) => set.has(i)).map((it) => it.id);
-    });
-  }
+function rawMultiSelect(io, title, items, preselected) {
   return new Promise((resolve) => {
+    const stream = io.stream;
+    const out = process.stdout;
     const checked = new Set(preselected);
     let idx = 0;
-    const out = process.stdout;
+    let hint = '';
     const lineCount = items.length + 2;
     out.write('\x1b[?25l');
     const render = (first) => {
@@ -540,16 +593,20 @@ function multiSelect(title, items, preselected = []) {
         const pointer = i === idx ? `${C.cyan}>${C.reset}` : ' ';
         out.write(`\r\x1b[2K  ${pointer} ${mark} ${it.name}  ${C.gray}${it.id}${C.reset}\r\n`);
       });
-      out.write(`\r\x1b[2K  ${C.gray}up/down move · space toggle · a all · enter confirm · esc cancel${C.reset}\r\n`);
+      out.write(
+        `\r\x1b[2K  ${hint || `${C.gray}up/down move · space toggle · a all · enter confirm · esc cancel${C.reset}`}\r\n`
+      );
     };
     render(true);
-    readline.emitKeypressEvents(process.stdin);
-    process.stdin.resume();
-    process.stdin.setRawMode(true);
+    readline.emitKeypressEvents(stream);
+    stream.resume();
+    stream.setRawMode(true);
     const finish = (result) => {
-      process.stdin.setRawMode(false);
-      process.stdin.pause();
-      process.stdin.removeListener('keypress', onKey);
+      try {
+        stream.setRawMode(false);
+      } catch (_) {}
+      stream.pause();
+      stream.removeListener('keypress', onKey);
       out.write('\x1b[?25h\n');
       resolve(result);
     };
@@ -567,19 +624,58 @@ function multiSelect(title, items, preselected = []) {
       if (str === ' ') {
         if (checked.has(items[idx].id)) checked.delete(items[idx].id);
         else checked.add(items[idx].id);
+        hint = '';
         return render(false);
       }
       if (str === 'a' || str === 'A') {
         if (checked.size === items.length) checked.clear();
         else items.forEach((it) => checked.add(it.id));
+        hint = '';
         return render(false);
       }
       if (key && (key.name === 'return' || key.name === 'enter')) {
+        if (!checked.size) {
+          hint = `${C.yellow}Select at least one option (space to toggle).${C.reset}`;
+          return render(false);
+        }
         return finish(items.filter((it) => checked.has(it.id)).map((it) => it.id));
       }
     };
-    process.stdin.on('keypress', onKey);
+    stream.on('keypress', onKey);
   });
+}
+
+async function numberedMultiSelect(io, title, items, preselected) {
+  if (!io.stream.isTTY && io.stream === process.stdin) {
+    throw new Error('No interactive terminal available. Re-run interactively or pass --tools and --only.');
+  }
+  console.log(title);
+  items.forEach((it, i) => console.log(`  ${i + 1}) ${it.name}  ${C.gray}${it.id}${C.reset}`));
+  for (let attempt = 0; attempt < 5; attempt++) {
+    const answer = await askOn(io, 'Enter numbers separated by commas (at least one, e.g. 1,3): ');
+    if (answer) {
+      const nums = new Set(
+        answer
+          .split(/[,\s]+/)
+          .filter(Boolean)
+          .map((n) => parseInt(n, 10) - 1)
+          .filter((i) => i >= 0 && i < items.length)
+      );
+      if (nums.size) return items.filter((_, i) => nums.has(i)).map((it) => it.id);
+    }
+    log.warn('No valid selection. Enter at least one number from the list.');
+  }
+  throw new Error('Could not get a valid selection. Use --tools/--only for non-interactive setup.');
+}
+
+async function multiSelect(title, items, preselected = []) {
+  const io = openInput();
+  try {
+    if (supportsRaw(io)) return await rawMultiSelect(io, title, items, preselected);
+    return await numberedMultiSelect(io, title, items, preselected);
+  } finally {
+    closeInput(io);
+  }
 }
 
 // ---------------------------------------------------------------------------
@@ -816,7 +912,12 @@ async function main() {
   } else if (opts.yes) {
     selectedTools = [...TOOL_IDS];
   } else {
-    const chosen = await multiSelect('Select the AI tools to configure:', TOOLS);
+    let chosen;
+    try {
+      chosen = await multiSelect('Select the AI tools to configure:', TOOLS);
+    } catch (e) {
+      return fail(e.message);
+    }
     if (chosen === null) return log.warn('Cancelled.');
     selectedTools = chosen;
   }
@@ -831,7 +932,12 @@ async function main() {
   } else if (opts.yes) {
     selectedProviders = [...PROVIDER_IDS];
   } else {
-    const chosen = await multiSelect('Select the search providers to configure:', PROVIDERS);
+    let chosen;
+    try {
+      chosen = await multiSelect('Select the search providers to configure:', PROVIDERS);
+    } catch (e) {
+      return fail(e.message);
+    }
     if (chosen === null) return log.warn('Cancelled.');
     selectedProviders = chosen;
   }

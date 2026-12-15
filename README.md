@@ -319,6 +319,8 @@ irm https://raw.githubusercontent.com/kathirr007/dotfiles-kathirr007/main/script
 
 **Flow:** multiselect which tools → multiselect which providers → for each provider choose how to supply the key (all optional) → back up each touched config → merge only the four server entries → verify.
 
+> **Interactive selection:** even when launched through a pipe (`curl … | bash` / `irm … | iex`), the prompts read from the real terminal (`/dev/tty` on Linux/macOS/Termux), so arrow keys + space work normally. You can also type numbers separated by commas (e.g. `1,3`). **At least one option must be selected** in both multiselect steps before the script continues. If no terminal is available at all, pass `--tools` and `--only` (and optionally `--yes`) instead.
+
 ### API key names (use these exact names)
 
 Every provider has two canonical names. Use the **secret-file name** when storing keys in files, and the **environment variable name** when using the environment option:
