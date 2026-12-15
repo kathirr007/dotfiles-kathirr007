@@ -319,12 +319,53 @@ irm https://raw.githubusercontent.com/kathirr007/dotfiles-kathirr007/main/script
 
 **Flow:** multiselect which tools → multiselect which providers → for each provider choose how to supply the key (all optional) → back up each touched config → merge only the four server entries → verify.
 
+### API key names (use these exact names)
+
+Every provider has two canonical names. Use the **secret-file name** when storing keys in files, and the **environment variable name** when using the environment option:
+
+| Provider | Config id (`--only` / `--source` / `--tools` value) | Secret-file name (central store and OpenCode `secrets/`) | Environment variable | HTTP header written to configs |
+|---|---|---|---|---|
+| Exa | `exa` | `exa-api-key` | `EXA_API_KEY` | `x-api-key: <key>` |
+| Tavily | `tavily` | `tavily-api-key` | `TAVILY_API_KEY` | `Authorization: Bearer <key>` |
+| TinyFish | `tinyfish` | `tinyfish-api-key` | `TINYFISH_API_KEY` | `X-API-Key: <key>` |
+| Parallel | `parallel` | `parallel-api-key` | `PARALLEL_API_KEY` | `Authorization: Bearer <key>` |
+
+In short: `exa → exa-api-key / EXA_API_KEY`, `tavily → tavily-api-key / TAVILY_API_KEY`, `tinyfish → tinyfish-api-key / TINYFISH_API_KEY`, `parallel → parallel-api-key / PARALLEL_API_KEY`.
+
+**When a key is provided in a file** (interactive option `2` or `--source <provider>=file:<path>`):
+
+- The file must contain **only the raw API key on a single line** — no `provider:` prefix, no `KEY=value` assignment, no quotes, and no `Bearer ` prefix. Surrounding whitespace is trimmed automatically.
+- ✅ Good: `exa-secret-abc123`
+- ❌ Bad: `exa:exa-secret-abc123`, `EXA_API_KEY=exa-secret-abc123`, `Authorization: Bearer exa-secret-abc123`
+- Use **one file per provider**. A tidy layout is a folder of files named after the secret-file names above:
+
+  ```text
+  ~/keys/
+  ├── exa-api-key        # exa-secret-abc123
+  ├── tavily-api-key     # tvly-abc123
+  ├── tinyfish-api-key   # tf-abc123
+  └── parallel-api-key   # papi-abc123
+  ```
+
+  then reference each path explicitly:
+
+  ```bash
+  --source exa=file:~/keys/exa-api-key \
+  --source tavily=file:~/keys/tavily-api-key \
+  --source tinyfish=file:~/keys/tinyfish-api-key \
+  --source parallel=file:~/keys/parallel-api-key
+  ```
+
+- The script copies each value into `~/.config/ai-search-setup/secrets/<secret-file name>` (mode `0600`) and, for OpenCode, into `~/.config/opencode/secrets/<secret-file name>` so its `{file:secrets/<secret-file name>}` reference resolves.
+
+**When using environment variables**, set exactly the names in the table (or let `--persist-env` write them for you). Do **not** include the `Bearer ` prefix in the value — the script adds it for Tavily and Parallel. Values retrieved from a password manager are treated the same as inline/file: raw key only.
+
 **Key-source options per provider:**
 
 | Option | What it does |
 |---|---|
 | Paste inline | Hidden prompt; key goes to `~/.config/ai-search-setup/secrets/<provider>-api-key` (mode `0600`). OpenCode gets `{file:secrets/...}`; other tools get the value in their own config (mode `0600` on Unix) |
-| Read from a file | Copies the key from a path you give into the central secret store |
+| Read from a file | Copies the raw single-line key from a path you give into the central secret store (see **API key names** above for file names and content format) |
 | Environment variable | Uses the tool's native syntax (`{env:VAR}`, `${VAR}`, `${env:VAR}`); Codex uses `env_http_headers` / `bearer_token_env_var`; can persist to shell profile / Windows user environment |
 | Password manager CLI | Retrieves via `op read` (1Password) or `bw get password` (Bitwarden) |
 | Keep existing | Leaves the current provider entry untouched |
