@@ -242,6 +242,7 @@ chezmoi apply --source "<repo-root>" --destination "K:\Users\Admin" -v
 - `scripts/setup-opencode-secondary.sh` — Linux/macOS secondary setup
 - `scripts/setup-search-configs.js` — **Standalone, cross-platform search setup core** — configures the four search MCP servers (Exa, TinyFish, Tavily, Parallel) across 12 AI tools with multiselect and optional API keys
 - `scripts/setup-search-configs.sh` / `.ps1` / `.bat` — launchers that install Node.js 16+ if missing, then run the core script
+- `scripts/update-opencode.sh` — **Termux-only OpenCode updater** — reinstalls the latest OpenCode CLI with the Termux glibc patch, installs missing packages, and configures the model router (no `chmod +x` needed — pipe straight to `bash`)
 
 ### 8️⃣ One-Command Bootstrap (Easiest)
 
@@ -253,6 +254,13 @@ curl -fsSL https://raw.githubusercontent.com/kathirr007/dotfiles-kathirr007/main
 **Windows PowerShell:**
 ```powershell
 irm https://raw.githubusercontent.com/kathirr007/dotfiles-kathirr007/main/scripts/bootstrap.ps1 | iex
+```
+
+**Termux — update OpenCode CLI:**
+```bash
+curl -fsSL https://raw.githubusercontent.com/kathirr007/dotfiles-kathirr007/main/scripts/update-opencode.sh | bash
+curl -fsSL https://raw.githubusercontent.com/kathirr007/dotfiles-kathirr007/main/scripts/update-opencode.sh | bash -s -- 2.3.0   # specific version
+curl -fsSL https://raw.githubusercontent.com/kathirr007/dotfiles-kathirr007/main/scripts/update-opencode.sh | bash -s -- --force   # force re-download
 ```
 
 > **What the bootstrap does automatically:**

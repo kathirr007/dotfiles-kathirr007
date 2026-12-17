@@ -4,6 +4,11 @@
 # Termux glibc patch. Safe to run any time; a running OpenCode keeps working
 # until you restart it.
 #
+# Run (no chmod +x needed — pipe straight to bash):
+#   curl -fsSL https://raw.githubusercontent.com/kathirr007/dotfiles-kathirr007/main/scripts/update-opencode.sh | bash
+#   curl -fsSL ... | bash -s -- 2.3.0     # update to a specific version
+#   curl -fsSL ... | bash -s -- --force   # re-download even if already latest
+#
 # Usage:
 #   bash update-opencode.sh            # update to latest
 #   bash update-opencode.sh 2.3.0      # update to a specific version
