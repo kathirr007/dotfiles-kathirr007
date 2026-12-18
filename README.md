@@ -39,6 +39,7 @@ Common dotfiles for OpenCode configuration sync (chezmoi + age encryption) and s
 │   ├── setup-opencode-secondary.ps1  # Windows secondary drive
 │   ├── setup-search-configs.sh/.ps1/.bat  # Search MCP launcher
 │   └── setup-search-configs.js   # Cross-platform search setup core
+│   ├── setup-opencode-search-mcp.sh/.ps1  # OpenCode-only search MCP setup (curl | bash)
 │   └── update-opencode.sh       # Termux OpenCode CLI updater (curl | bash)
 ├── .config/age/                 # Local only (gitignored)
 │   ├── identity.age             # Private key — copy to new machines manually
@@ -70,6 +71,21 @@ irm https://raw.githubusercontent.com/kathirr007/dotfiles-kathirr007/main/script
 curl -fsSL https://raw.githubusercontent.com/kathirr007/dotfiles-kathirr007/main/scripts/update-opencode.sh | bash
 curl -fsSL ... | bash -s -- 2.3.0     # specific version
 curl -fsSL ... | bash -s -- --force   # force re-download
+```
+
+### OpenCode — add search MCPs (TinyFish · Tavily · Exa · Firecrawl)
+
+OpenCode-only, single-file setup you can share: per provider choose OAuth/no-key, paste a key (stored under `secrets/`, referenced via `{file:...}`), or an env var (`{env:...}`). Backs up the config first, merges only `mcp.servers.<id>`.
+
+```bash
+# Linux / macOS / Termux
+curl -fsSL https://raw.githubusercontent.com/kathirr007/dotfiles-kathirr007/main/scripts/setup-opencode-search-mcp.sh | bash
+curl -fsSL .../setup-opencode-search-mcp.sh | bash -s -- --only exa,tavily --yes   # non-interactive
+```
+
+```powershell
+# Windows PowerShell
+irm https://raw.githubusercontent.com/kathirr007/dotfiles-kathirr007/main/scripts/setup-opencode-search-mcp.ps1 | iex
 ```
 
 > The bootstrap installs prerequisites (git, chezmoi, age), clones this repo, helps you provision the private `identity.age` key, backs up your existing OpenCode config, and applies everything via chezmoi.
@@ -182,6 +198,8 @@ chezmoi update   # pulls git changes, applies templates, auto-decrypts .age file
 | `scripts/setup-search-configs.ps1` | Windows | Search MCP launcher (PowerShell) |
 | `scripts/setup-search-configs.bat` | Windows | Search MCP launcher (double-click) |
 | `scripts/setup-search-configs.js` | Cross-platform | Search setup core — configures Exa, TinyFish, Tavily, Parallel across 12 AI tools |
+| `scripts/setup-opencode-search-mcp.sh` | Linux/macOS/Termux | OpenCode-only: TinyFish/Tavily/Exa/Firecrawl MCPs via OAuth, pasted key, or env var (`curl \| bash`) |
+| `scripts/setup-opencode-search-mcp.ps1` | Windows | Same for Windows PowerShell (`irm ... \| iex`) |
 | `scripts/update-opencode.sh` | Termux | Reinstalls latest OpenCode CLI with Termux glibc patch (`curl \| bash`) |
 
 **Bootstrap flags** (`bootstrap.sh`; pipe with `bash -s -- --flag`):
@@ -202,6 +220,8 @@ Backups stored at `~/.local/share/opencode-backups` (Linux/macOS/Termux) or `%LO
 ## Search provider setup (standalone)
 
 A **standalone** alternative to the chezmoi sync. It reads/writes each tool's own config directly — no chezmoi, age, or repo-template dependency. Configures four search MCP servers: **Exa, TinyFish, Tavily, Parallel**. API keys are optional (keyless free tier or OAuth available).
+
+> OpenCode only, and need **Firecrawl** instead of Parallel? Use the single-file `scripts/setup-opencode-search-mcp.sh` / `.ps1` (see Quick start above) — TinyFish, Tavily, Exa, Firecrawl with OAuth, pasted-key, or env-var auth.
 
 ### Supported tools
 
@@ -263,6 +283,62 @@ node scripts/setup-search-configs.js --tools codex,kiro-cli --only exa,tinyfish 
 ```
 
 > Existing configs are backed up to `~/.config/ai-search-setup/backups/<timestamp>/<tool>/` before a merge. Restart each tool afterwards; Tavily/Exa may still need OAuth sign-in.
+
+### OpenCode-only setup (shareable one-liner)
+
+`scripts/setup-opencode-search-mcp.sh` / `.ps1` are the single-file, OpenCode-only variant — for sharing with friends. They configure **TinyFish, Tavily, Exa and Firecrawl** (instead of Parallel) in OpenCode only, merge just `mcp.servers.<id>`, and leave every other setting untouched. The person running the script supplies their own credentials — nothing secret is committed.
+
+**Run it**
+
+```bash
+# Linux / macOS / Termux (bash; needs python3 — auto-installed on Termux)
+curl -fsSL https://raw.githubusercontent.com/kathirr007/dotfiles-kathirr007/main/scripts/setup-opencode-search-mcp.sh | bash
+./scripts/setup-opencode-search-mcp.sh --only exa,tavily
+```
+
+```powershell
+# Windows PowerShell (interactive)
+irm https://raw.githubusercontent.com/kathirr007/dotfiles-kathirr007/main/scripts/setup-opencode-search-mcp.ps1 | iex
+# With flags, download first (iex cannot take arguments easily):
+Invoke-WebRequest https://raw.githubusercontent.com/kathirr007/dotfiles-kathirr007/main/scripts/setup-opencode-search-mcp.ps1 -OutFile .\setup-opencode-search-mcp.ps1
+.\setup-opencode-search-mcp.ps1 -Only exa,tavily -Yes
+```
+
+**Auth choices** (asked per provider; the runner sets their own secret):
+
+| Choice | What happens |
+|--------|--------------|
+| OAuth / no key | Bare `remote` entry (Exa also sets `oauth: true`). Sign in later inside OpenCode with `/mcp` or `opencode mcp auth <name>` if the server asks. |
+| Paste API key | Hidden prompt; key is stored in `<config-dir>/secrets/<id>-api-key` (mode `600` on Unix) and the config only references `{file:secrets/<id>-api-key}`. |
+| Environment variable | Header uses `{env:<VAR>}` — the key stays in the shell environment that launches OpenCode. |
+| Keep existing / Skip | Leave that provider's entry exactly as-is / don't touch it. |
+
+| Provider | Config id | MCP URL | Env variable | Secret file |
+|----------|-----------|---------|--------------|-------------|
+| TinyFish | `tinyfish` | `https://agent.tinyfish.ai/mcp` | `TINYFISH_API_KEY` | `tinyfish-api-key` |
+| Tavily | `tavily` | `https://mcp.tavily.com/mcp/` | `TAVILY_API_KEY` | `tavily-api-key` |
+| Exa | `exa` | `https://mcp.exa.ai/mcp` | `EXA_API_KEY` | `exa-api-key` |
+| Firecrawl | `firecrawl` | `https://mcp.firecrawl.dev/v2/mcp` | `FIRECRAWL_API_KEY` | `firecrawl-api-key` |
+
+**Options** (`--flag` in bash, `-Flag` in PowerShell):
+
+| Option | Effect |
+|--------|--------|
+| `--only a,b` | Providers to configure (default: all four) |
+| `--auth p=oauth\|env\|env:VAR\|skip` | Non-interactive auth mode per provider, repeatable. Paste/keep are interactive-only. |
+| `--yes` / `-y` | No prompts: every selected provider gets OAuth/no-key |
+| `--config <path>` | Config file (default: auto-detect `opencode.jsonc`/`opencode.json` in `$OPENCODE_CONFIG_DIR` or `~/.config/opencode`) |
+| `--dry-run` | Print the entries that would be written; change nothing |
+| `--help` / `-h` | Show help |
+
+**Non-interactive examples**
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/kathirr007/dotfiles-kathirr007/main/scripts/setup-opencode-search-mcp.sh | bash -s -- --yes
+curl -fsSL https://raw.githubusercontent.com/kathirr007/dotfiles-kathirr007/main/scripts/setup-opencode-search-mcp.sh | bash -s -- --auth exa=env --auth firecrawl=env --auth tavily=oauth --auth tinyfish=skip
+```
+
+> The config is backed up to `<file>.bak.<timestamp>` before merging, and re-read afterwards to verify. Comments inside a `.jsonc` are lost on rewrite (the backup keeps the original). Afterwards restart OpenCode and check `opencode mcp list`; for env-var providers, export the variable(s) in the launching shell first. Keep `<config-dir>/secrets/` private — never commit it.
 
 ---
 
