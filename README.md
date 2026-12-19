@@ -67,24 +67,43 @@ irm https://raw.githubusercontent.com/kathirr007/dotfiles-kathirr007/main/script
 
 ### Termux — update OpenCode CLI
 
+**Latest version**
+
 ```bash
 curl -fsSL https://raw.githubusercontent.com/kathirr007/dotfiles-kathirr007/main/scripts/update-opencode.sh | bash
-curl -fsSL ... | bash -s -- 2.3.0     # specific version
-curl -fsSL ... | bash -s -- --force   # force re-download
+```
+
+**Specific version**
+
+```bash
+curl -fsSL ... | bash -s -- 2.3.0
+```
+
+**Force re-download**
+
+```bash
+curl -fsSL ... | bash -s -- --force
 ```
 
 ### OpenCode — add search MCPs (TinyFish · Tavily · Exa · Firecrawl)
 
 OpenCode-only, single-file setup you can share: per provider choose OAuth/no-key, paste a key (stored under `secrets/`, referenced via `{file:...}`), or an env var (`{env:...}`). Backs up the config first, merges only `mcp.servers.<id>`.
 
+**Linux / macOS / Termux (interactive)**
+
 ```bash
-# Linux / macOS / Termux
 curl -fsSL https://raw.githubusercontent.com/kathirr007/dotfiles-kathirr007/main/scripts/setup-opencode-search-mcp.sh | bash
-curl -fsSL .../setup-opencode-search-mcp.sh | bash -s -- --only exa,tavily --yes   # non-interactive
 ```
 
+**Linux / macOS / Termux (non-interactive)**
+
+```bash
+curl -fsSL .../setup-opencode-search-mcp.sh | bash -s -- --only exa,tavily --yes
+```
+
+**Windows PowerShell (interactive)**
+
 ```powershell
-# Windows PowerShell
 irm https://raw.githubusercontent.com/kathirr007/dotfiles-kathirr007/main/scripts/setup-opencode-search-mcp.ps1 | iex
 ```
 
@@ -108,16 +127,23 @@ This repo manages OpenCode configuration (MCP servers, skills, fallback chain) a
 
 ### 1. New machine setup
 
+**A. Copy the private age key (REQUIRED — decrypts secrets)**
+
 ```bash
-# A. Copy the private age key (REQUIRED — decrypts secrets)
 mkdir -p ~/.config/age
 cp <source>/identity.age ~/.config/age/identity.age   # from main machine or password manager
+```
 
-# B. Initialize & apply
+**B. Initialize & apply**
+
+```bash
 chezmoi init --source "<repo-root>" --destination "$HOME" --apply=false
 chezmoi apply --source "<repo-root>" --destination "$HOME" -v
+```
 
-# C. Verify
+**C. Verify**
+
+```bash
 opencode mcp list   # should show: exa, parallel, tavily, tinyfish = connected
 ```
 
@@ -125,19 +151,28 @@ opencode mcp list   # should show: exa, parallel, tavily, tinyfish = connected
 
 ### 2. Daily workflow (any machine)
 
+**See pending changes**
+
 ```bash
 cd <repo-root>
-
-# See pending changes
 chezmoi diff
+```
 
-# Edit OpenCode config (edits dot_config/opencode/opencode.json.tmpl)
+**Edit OpenCode config** (edits `dot_config/opencode/opencode.json.tmpl`)
+
+```bash
 chezmoi edit ~/.config/opencode/opencode.json
+```
 
-# Rotate a secret (optional)
+**Rotate a secret (optional)**
+
+```bash
 age -r $(cat ~/.config/age/recipient.age) -o dot_config/opencode/secrets/exa-api-key.age dot_config/opencode/secrets/exa-api-key
+```
 
-# Add a new file, then commit & push
+**Add a new file, then commit & push**
+
+```bash
 chezmoi add <new-file-path>
 chezmoi git add .
 chezmoi git commit -m "descriptive message"
@@ -244,18 +279,31 @@ A **standalone** alternative to the chezmoi sync. It reads/writes each tool's ow
 
 ### Run it
 
-**Linux / macOS / Termux**
+**Linux / macOS / Termux — from a local clone**
+
 ```bash
 ./scripts/setup-search-configs.sh
+```
+
+**Linux / macOS / Termux — remote (curl | bash)**
+
+```bash
 curl -fsSL https://raw.githubusercontent.com/kathirr007/dotfiles-kathirr007/main/scripts/setup-search-configs.sh | bash
 ```
 
-**Windows**
+**Windows — from a local clone**
+
 ```powershell
 .\scripts\setup-search-configs.ps1
-irm https://raw.githubusercontent.com/kathirr007/dotfiles-kathirr007/main/scripts/setup-search-configs.ps1 | iex
-# or double-click scripts\setup-search-configs.bat
 ```
+
+**Windows — remote (irm | iex)**
+
+```powershell
+irm https://raw.githubusercontent.com/kathirr007/dotfiles-kathirr007/main/scripts/setup-search-configs.ps1 | iex
+```
+
+Or double-click `scripts\setup-search-configs.bat`.
 
 > Interactive prompts read from the real terminal even when piped. Arrow keys + space work normally. For non-interactive use pass `--tools` and `--only` (and optionally `--yes`).
 
@@ -274,12 +322,16 @@ irm https://raw.githubusercontent.com/kathirr007/dotfiles-kathirr007/main/script
 
 ### Non-interactive examples
 
+**3 tools, 2 providers, no prompts**
+
 ```bash
-# 3 tools, 2 providers, no prompts
 node scripts/setup-search-configs.js --tools opencode,claude-code,cursor \
   --only exa,tavily --source exa=env:EXA_API_KEY --source tavily=none --yes
+```
 
-# One key from file, one persisted to env
+**One key from file, one persisted to env**
+
+```bash
 node scripts/setup-search-configs.js --tools codex,kiro-cli --only exa,tinyfish \
   --source exa=file:~/keys/exa.key --source tinyfish=env:TINYFISH_API_KEY --persist-env --yes
 ```
@@ -292,16 +344,27 @@ node scripts/setup-search-configs.js --tools codex,kiro-cli --only exa,tinyfish 
 
 **Run it**
 
+**Linux / macOS / Termux — remote (bash; needs python3 — auto-installed on Termux)**
+
 ```bash
-# Linux / macOS / Termux (bash; needs python3 — auto-installed on Termux)
 curl -fsSL https://raw.githubusercontent.com/kathirr007/dotfiles-kathirr007/main/scripts/setup-opencode-search-mcp.sh | bash
+```
+
+**Linux / macOS / Termux — local clone**
+
+```bash
 ./scripts/setup-opencode-search-mcp.sh --only exa,tavily
 ```
 
+**Windows PowerShell (interactive)**
+
 ```powershell
-# Windows PowerShell (interactive)
 irm https://raw.githubusercontent.com/kathirr007/dotfiles-kathirr007/main/scripts/setup-opencode-search-mcp.ps1 | iex
-# With flags, download first (iex cannot take arguments easily):
+```
+
+**Windows PowerShell — with flags** (download first; `iex` cannot take arguments easily)
+
+```powershell
 Invoke-WebRequest https://raw.githubusercontent.com/kathirr007/dotfiles-kathirr007/main/scripts/setup-opencode-search-mcp.ps1 -OutFile .\setup-opencode-search-mcp.ps1
 .\setup-opencode-search-mcp.ps1 -Only exa,tavily -Yes
 ```
@@ -335,8 +398,15 @@ Invoke-WebRequest https://raw.githubusercontent.com/kathirr007/dotfiles-kathirr0
 
 **Non-interactive examples**
 
+**Non-interactive, all providers OAuth/no-key**
+
 ```bash
 curl -fsSL https://raw.githubusercontent.com/kathirr007/dotfiles-kathirr007/main/scripts/setup-opencode-search-mcp.sh | bash -s -- --yes
+```
+
+**Per-provider auth modes**
+
+```bash
 curl -fsSL https://raw.githubusercontent.com/kathirr007/dotfiles-kathirr007/main/scripts/setup-opencode-search-mcp.sh | bash -s -- --auth exa=env --auth firecrawl=env --auth tavily=oauth --auth tinyfish=skip
 ```
 
@@ -348,8 +418,15 @@ curl -fsSL https://raw.githubusercontent.com/kathirr007/dotfiles-kathirr007/main
 
 We use [pre-commit](https://pre-commit.com/) to validate commits.
 
+**Install pre-commit**
+
 ```bash
 pip3 install pre-commit
+```
+
+**Enable the hook**
+
+```bash
 pre-commit install
 ```
 
