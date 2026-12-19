@@ -201,6 +201,7 @@ chezmoi update   # pulls git changes, applies templates, auto-decrypts .age file
 | `scripts/setup-opencode-search-mcp.sh` | Linux/macOS/Termux | OpenCode-only: TinyFish/Tavily/Exa/Firecrawl MCPs via OAuth, pasted key, or env var (`curl \| bash`) |
 | `scripts/setup-opencode-search-mcp.ps1` | Windows | Same for Windows PowerShell (`irm ... \| iex`) |
 | `scripts/update-opencode.sh` | Termux | Reinstalls latest OpenCode CLI with Termux glibc patch (`curl \| bash`) |
+| `scripts/playintegrity-fix.sh` | Android (Termux, root) | Play Integrity STRONG + Intune compliance fixer — installs/updates TEESimulator (+canary for RKP keyboxes), refreshes keybox + Pixel fingerprint, covers work-profile apps, fixes HMA-OSS scope blocking the Company Portal broker, clears verdict caches, installs keybox auto-rotation watchdog. Idempotent/resumable; reboot-and-rerun when prompted. `--dry-run` previews, `--cleanup` deletes orphans/expired backups |
 
 **Bootstrap flags** (`bootstrap.sh`; pipe with `bash -s -- --flag`):
 
