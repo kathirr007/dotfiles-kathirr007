@@ -85,6 +85,46 @@ curl -fsSL ... | bash -s -- 2.3.0
 curl -fsSL ... | bash -s -- --force
 ```
 
+### Android (Termux, root) — Play Integrity + Intune fix
+
+**From a local clone**
+
+```bash
+sh scripts/playintegrity-fix.sh
+```
+
+**Preview only (dry run)**
+
+```bash
+sh scripts/playintegrity-fix.sh --dry-run
+```
+
+**Remote (download, then run)**
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/kathirr007/dotfiles-kathirr007/main/scripts/playintegrity-fix.sh -o playintegrity-fix.sh && sh playintegrity-fix.sh
+```
+
+### Android (Termux, root) — Tailscale + Happ + Zscaler coexistence
+
+**Diagnose**
+
+```bash
+sh scripts/android-3vpn-coexist.sh check
+```
+
+**Install (boot hook + watcher)**
+
+```bash
+sh scripts/android-3vpn-coexist.sh install
+```
+
+**Remote (download, then run check)**
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/kathirr007/dotfiles-kathirr007/main/scripts/android-3vpn-coexist.sh -o android-3vpn-coexist.sh && sh android-3vpn-coexist.sh check
+```
+
 ### OpenCode — add search MCPs (TinyFish · Tavily · Exa · Firecrawl)
 
 OpenCode-only, single-file setup you can share: per provider choose OAuth/no-key, paste a key (stored under `secrets/`, referenced via `{file:...}`), or an env var (`{env:...}`). Backs up the config first, merges only `mcp.servers.<id>`.
