@@ -50,7 +50,8 @@
 # Prerequisites (detected, not assumed):
 #   * Rooted Android with /data/adb (KernelSU / Magisk / APatch), arm64.
 #   * Tailscale: $TS_DIR/bin/{tailscaled,tailscale} + $TS_DIR/state/
-#     (see tailscale-restore.sh in $HOME for the flash-restore flow).
+#     (fetch-tailscale installs the binaries; login creates the state.
+#     Older flow: see tailscale-restore.sh in $HOME for flash-restore.)
 #   * Happ installed in user 0; Zscaler enrolled in the work profile,
 #     IF a work profile exists (see service-set detection below).
 #
@@ -62,7 +63,19 @@
 #     carve-out from a previous three-way era is torn down.
 #   Force either way with DISABLE_ZSCALER=1 or WORK_PROFILE_ID=none|<id>.
 #
-# Root: apply/watch/install/uninstall/boot REQUIRE root (ip rules, mounts
+# Fresh device (learned on Poco F7 / onyx, KernelSU, Android 16):
+#   1. fetch-tailscale — $TS_DIR may not exist at all. The reconcile lock
+#      mkdir must create $TS_DIR first, else mkdir $LOCKDIR fails and
+#      apply misreports "another reconcile is running" while doing nothing.
+#   2. login [hostname] — starting tailscaled alone leaves BackendState
+#      NeedsLogin: ts0 exists (UP) but there is no 100.x IP or tailnet auth
+#      yet, despite check probes routing via ts0. `up` prints the AuthURL
+#      to approve in a browser; check now flags a non-Running backend.
+#   3. install — boot hook + watcher; state in $TS_DIR/state persists the
+#      login/hostname across reboot (needs KernelSU service.d + intact
+#      /data/adb; a revoked/expired node key still needs re-login).
+#
+# Root: apply/watch/install/uninstall/boot/fetch-tailscale/login REQUIRE root (ip rules, mounts
 # and /data/adb are root-only; it re-execs via su when su exists and dies
 # with a clear message otherwise). `check` also runs without root, but in
 # LIMITED form (dumpsys/iproute are denied to app UIDs, so only package
@@ -70,6 +83,8 @@
 #
 # Usage (run as root; it re-execs via su when needed):
 #   android-3vpn-coexist.sh check [--strict]  # diagnose + conflicts
+#   android-3vpn-coexist.sh fetch-tailscale   # download tailscaled/tailscale to $TS_DIR/bin
+#   android-3vpn-coexist.sh login [hostname]  # tailscale up (AuthURL if login needed; renames node)
 #   android-3vpn-coexist.sh apply             # one-shot reconcile (idempotent)
 #   android-3vpn-coexist.sh watch             # reconcile loop (daemon)
 #   android-3vpn-coexist.sh install           # deploy to /data/adb + boot hook
@@ -77,7 +92,7 @@
 #   android-3vpn-coexist.sh boot              # service.d entry: ensure TS, watch
 #
 # Overrides (environment): TS_DIR HAPP_PKG ZSCALER_PKG HAPP_UID ZSCALER_UID
-#   WORK_PROFILE_ID DISABLE_ZSCALER
+#   WORK_PROFILE_ID DISABLE_ZSCALER TS_VERSION TS_HOSTNAME TS_ARCH
 #   TS_TABLE TS_RULE Z_TABLE Z_RULE INTERVAL PY CONN_DUMP_FILE (tests)
 #
 # State files (next to tailscaled, root-only): 3vpn-coexist.log/.pid,
@@ -110,6 +125,9 @@ WATCH_PID=$TS_DIR/3vpn-coexist.pid
 WATCH_LOG=$TS_DIR/3vpn-coexist.log
 LOCKDIR=$TS_DIR/.3vpn-coexist.lock
 CONN_DUMP_FILE=${CONN_DUMP_FILE:-}
+TS_VERSION=${TS_VERSION:-}       # fetch-tailscale: pin version, empty=latest stable
+TS_HOSTNAME=${TS_HOSTNAME:-}     # login: node hostname (default: ro.product.device)
+TS_ARCH=${TS_ARCH:-}             # fetch-tailscale: arch override, empty=uname -m
 STRICT=0
 ENSURE_TS=1
 DISABLE_ZSCALER=${DISABLE_ZSCALER:-0}
@@ -119,6 +137,7 @@ HAPP_LINE=""; HAPP_IFACE=""; HAPP_DNS=""; HAPP_INSTALLED=0; HAPP_UID=${HAPP_UID:
 Z_LINE=""; Z_IFACE=""; Z_DNS=""; Z_PREFIX=""; Z_INSTALLED=0; Z_UID=${ZSCALER_UID:-}; Z_PROXY_UID=""
 TS_BIN_OK=0; TS_DAEMON=0; TS_TUN=0; TS_PEERS_V4=""; TS_PEER_IN_Z=""
 HAS_WORK_PROFILE=0; WP_FORCED=0; Z_ENABLED=1
+TS_BACKEND=""; TS_AUTH_URL=""     # from `tailscale status --json` (detect)
 IS_ROOT=0; LIMITED=0
 _LOCKED=0
 
@@ -142,19 +161,28 @@ have() { command -v "$1" >/dev/null 2>&1; }
 
 usage() {
     cat <<'EOF'
-Usage: android-3vpn-coexist.sh <check|apply|watch|install|uninstall|boot> [--strict]
+Usage: android-3vpn-coexist.sh <check|fetch-tailscale|login|apply|watch|install|uninstall|boot> [--strict]
   check       Diagnose the detected service set (Tailscale+Happ, plus
               Zscaler when a work profile exists) and every known conflict
               (exits non-zero if routing conflicts are found; --strict also
                fails when an installed VPN is simply not connected).
               Without root this runs in LIMITED form (presence + DNS only).
+  fetch-tailscale
+              Download official tailscaled/tailscale (TS_VERSION pins the
+              version, empty=latest stable) into $TS_DIR/bin [root]
+  login [hostname|--hostname=name]
+              tailscale up --accept-dns=false --accept-routes=false with
+              hostname (default ro.product.device, or TS_HOSTNAME); prints
+              an AuthURL to approve when NeedsLogin, renames the node when
+              already logged in [root]
   apply       One-shot reconcile: fix rules/routes for whatever is up now [root]
   watch       Reconcile loop every 10s (INTERVAL env overrides; install/boot) [root]
   install     Deploy this script + service.d boot hook into /data/adb, start it [root]
   uninstall   Stop the watcher, remove boot hook and the Zscaler carve-out [root]
   boot        (service.d) Wait for ts0, then watch [root]
 Env overrides: WORK_PROFILE_ID=none|<id> (force two-/three-way),
-  DISABLE_ZSCALER=1 (force Tailscale+Happ only), HAPP_PKG, ZSCALER_PKG, TS_DIR
+  DISABLE_ZSCALER=1 (force Tailscale+Happ only), HAPP_PKG, ZSCALER_PKG, TS_DIR,
+  TS_VERSION, TS_HOSTNAME, TS_ARCH
 EOF
 }
 
@@ -164,6 +192,8 @@ case "$MODE" in
     -h|--help|help) usage; exit 0 ;;
     check|status) MODE=check ;;
     apply|fix) MODE=apply ;;
+    fetch-tailscale|install-binaries|fetch) MODE=fetch-tailscale ;;
+    login|up) MODE=login ;;
     watch|install|uninstall|boot) ;;
     *) echo "unknown mode: $MODE" >&2; usage >&2; exit 2 ;;
 esac
@@ -171,7 +201,9 @@ shift 2>/dev/null || true
 for a in "$@"; do
     case "$a" in
         --strict) STRICT=1 ;;
-        *) warn "ignoring unknown flag: $a" ;;
+        --hostname=*) TS_HOSTNAME=${a#--hostname=} ;;
+        -*) warn "ignoring unknown flag: $a" ;;
+        *) if [ "$MODE" = login ]; then TS_HOSTNAME=$a; else warn "ignoring unknown arg: $a"; fi ;;
     esac
 done
 
@@ -180,7 +212,7 @@ if [ "$(id -u 2>/dev/null)" != "0" ] && [ -z "${_3VPN_ROOT:-}" ]; then
         envs=""
         for v in TS_DIR HAPP_PKG ZSCALER_PKG HAPP_UID ZSCALER_UID TS_TABLE TS_RULE \
                  Z_TABLE Z_RULE INTERVAL PY CONN_DUMP_FILE IP DUMPSYS \
-                 WORK_PROFILE_ID DISABLE_ZSCALER PM; do
+                 WORK_PROFILE_ID DISABLE_ZSCALER PM TS_VERSION TS_HOSTNAME TS_ARCH; do
             eval "val=\${$v:-}"
             [ -n "$val" ] && envs="$envs $v=$(printf '%s' "$val" | sed "s/'/'\\\\''/g" | sed "s/^/'/;s/$/'/")"
         done
@@ -380,6 +412,16 @@ detect() {
             in_prefix "$_pip" "$Z_PREFIX" && { TS_PEER_IN_Z=$_pip; break; }
         done
     fi
+
+    # BackendState matters on a fresh device: tailscaled creates ts0 (UP)
+    # before login, so interface state alone looked healthy while the
+    # backend was NeedsLogin with no tailnet IP/auth.
+    TS_BACKEND=""; TS_AUTH_URL=""
+    if [ "$TS_BIN_OK" = 1 ] && daemon_up; then
+        _st=$("$TS_CLI" --socket="$SOCK" status --json 2>/dev/null)
+        TS_BACKEND=$(printf '%s' "$_st" | sed -n 's/.*"BackendState": *"\([^"]*\)".*/\1/p' | head -n 1)
+        TS_AUTH_URL=$(printf '%s' "$_st" | sed -n 's/.*"AuthURL": *"\([^"]*\)".*/\1/p' | head -n 1)
+    fi
 }
 
 route_dev() {  # $* = route-get args -> dev of first line, or empty
@@ -428,8 +470,9 @@ start_dnsproxy() {
 ensure_tailscale() {
     [ "$ENSURE_TS" = 1 ] || return 0
     if [ -x "$TS_BIN" ] && [ -x "$TS_CLI" ]; then TS_BIN_OK=1; else TS_BIN_OK=0; fi
-    [ "$TS_BIN_OK" = 1 ] || { warn "tailscale binaries missing in $TS_DIR/bin — see header prereqs"; return 1; }
+    [ "$TS_BIN_OK" = 1 ] || { warn "tailscale binaries missing in $TS_DIR/bin — run: $0 fetch-tailscale"; return 1; }
     daemon_up && return 0
+    mkdir -p "$TS_STATE_DIR" 2>/dev/null
     log "tailscaled not running — starting it"
     start_dnsproxy
     rm -f "$SOCK"
@@ -568,6 +611,10 @@ cleanup_legacy() {
 # Serialise concurrent runs (watch loop vs manual apply/install vs the
 # legacy watchdog's zscaler-coexist call all touch the same rules).
 acquire_lock() {
+    # Fresh device: $TS_DIR may not exist yet ($LOCKDIR is inside it). Without
+    # this, mkdir $LOCKDIR always failed and reconcile was misreported as
+    # "another reconcile is running" while silently doing nothing (apply).
+    mkdir -p "$TS_DIR" 2>/dev/null
     mkdir "$LOCKDIR" 2>/dev/null && { echo $$ > "$LOCKDIR/pid"; _LOCKED=1; return 0; }
     _lp=$(cat "$LOCKDIR/pid" 2>/dev/null)
     if [ -n "${_lp:-}" ] && ! kill -0 "$_lp" 2>/dev/null; then
@@ -681,11 +728,18 @@ cmd_check() {
         printf '                 (Zscaler disabled via DISABLE_ZSCALER=1)\n'
 
     echo "--- services ---"
+    _ts_desc=$([ "$TS_DAEMON" = 1 ] && echo RUNNING || echo stopped)
+    [ -n "$TS_BACKEND" ] && _ts_desc="$_ts_desc, backend $TS_BACKEND"
     printf '  Tailscale    : %s (daemon %s, %s %s)\n' "$TS_DIR" \
-        "$([ "$TS_DAEMON" = 1 ] && echo RUNNING || echo stopped)" \
+        "$_ts_desc" \
         "$TUN" "$([ "$TS_TUN" = 1 ] && echo UP || echo down)"
-    [ "$TS_BIN_OK" = 0 ] && problem "tailscale binaries missing in $TS_DIR/bin"
+    [ "$TS_BIN_OK" = 0 ] && problem "tailscale binaries missing in $TS_DIR/bin — run: $0 fetch-tailscale"
     [ "$TS_DAEMON" = 1 ] && [ "$TS_TUN" = 0 ] && problem "tailscaled running but $TUN is down"
+    if [ "$TS_DAEMON" = 1 ] && [ -n "$TS_BACKEND" ] && [ "$TS_BACKEND" != Running ]; then
+        _login_hint="run: $0 login"
+        [ -n "$TS_AUTH_URL" ] && _login_hint="open $TS_AUTH_URL (or re-run: $0 login)"
+        problem "tailscaled backend '$TS_BACKEND' — not authenticated to a tailnet; $_login_hint"
+    fi
     printf '  Happ         : %s uid=%s %s\n' "$HAPP_PKG" "${HAPP_UID:-?}" \
         "$([ "$HAPP_INSTALLED" = 0 ] && echo 'NOT INSTALLED' || { [ -n "$HAPP_IFACE" ] && echo "CONNECTED on $HAPP_IFACE" || echo installed, not connected; })"
     if [ "$Z_ENABLED" = 0 ]; then
@@ -770,7 +824,13 @@ cmd_check() {
     if [ -n "$WARNINGS" ]; then echo "--- warnings ---"; printf '%s\n' "$WARNINGS"; fi
     if [ -n "$PROBLEMS" ]; then
         echo "--- PROBLEMS ---"; printf '%s\n' "$PROBLEMS"
-        echo "Fix: $0 apply   (persist across reboot: $0 install)"
+        if [ "$TS_BIN_OK" = 0 ]; then
+            echo "Fix: $0 fetch-tailscale && $0 login && $0 install"
+        elif [ -n "$TS_BACKEND" ] && [ "$TS_BACKEND" != Running ]; then
+            echo "Fix: $0 login   (persist across reboot: $0 install)"
+        else
+            echo "Fix: $0 apply   (persist across reboot: $0 install)"
+        fi
         return 1
     fi
     echo "--- verdict ---"
@@ -808,6 +868,108 @@ cmd_boot() {
     done
     sleep 5
     cmd_watch
+}
+
+# ---------------- fetch tailscale binaries ----------------
+# Replaces the manual fresh-device steps: download the official static
+# tarball from pkgs.tailscale.com, install tailscaled+tailscale into
+# $TS_DIR/bin (chmod 755, verified `tailscale version` as root from
+# /data/adb on KernelSU/Android 16). The *_latest_<arch>.tgz URL 302s to a
+# versioned tarball; TS_VERSION pins it (e.g. TS_VERSION=1.106.6).
+cmd_fetch_tailscale() {
+    if [ -x "$TS_BIN" ] && [ -x "$TS_CLI" ] && [ -z "${TS_VERSION:-}" ]; then
+        log "tailscale binaries already installed in $TS_DIR/bin: $("$TS_CLI" version 2>/dev/null | head -n 1)"
+        log "re-run with TS_VERSION=<ver> to reinstall a specific version"
+        return 0
+    fi
+    _arch=${TS_ARCH:-}
+    if [ -z "$_arch" ]; then
+        case "$(uname -m 2>/dev/null)" in
+            aarch64|arm64) _arch=arm64 ;;
+            armv7*|armv6*|arm) _arch=arm ;;
+            x86_64|amd64) _arch=amd64 ;;
+            i386|i686|x86) _arch=386 ;;
+            *) echo "ERROR: unsupported arch '$(uname -m 2>/dev/null)' — set TS_ARCH=arm64|arm|amd64|386" >&2; return 1 ;;
+        esac
+    fi
+    _ver=${TS_VERSION:-}; _ver=${_ver#v}
+    if [ -n "$_ver" ]; then
+        _url="https://pkgs.tailscale.com/stable/tailscale_${_ver}_${_arch}.tgz"
+    else
+        _url="https://pkgs.tailscale.com/stable/tailscale_latest_${_arch}.tgz"
+    fi
+    if ! have curl && ! have wget; then
+        echo "ERROR: need curl or wget to download Tailscale (root PATH has neither)" >&2
+        echo "Use a device with /system/bin/curl (or install curl), or place" >&2
+        echo "tailscaled+tailscale in $TS_DIR/bin manually (chmod 755)." >&2
+        return 1
+    fi
+    # Best-effort: log the versioned name behind the *_latest_* redirect.
+    if have curl; then
+        _resolved=$(curl -fsSI "$_url" 2>/dev/null | tr -d '\r' | sed -n 's/^[Ll]ocation: .*\(tailscale_[^ ]*\.tgz\).*/\1/p' | tail -n 1)
+        [ -n "$_resolved" ] && log "fetching $_resolved ($_arch) from pkgs.tailscale.com"
+    fi
+    mkdir -p "$TS_DIR" 2>/dev/null || { warn "cannot create $TS_DIR"; return 1; }
+    _tmp="$TS_DIR/.fetch-tailscale.$$"
+    mkdir -p "$_tmp" || { warn "cannot create $_tmp"; return 1; }
+    _tgz="$_tmp/tailscale_${_arch}.tgz"
+    log "downloading $_url"
+    if have curl; then
+        curl -fsSL -o "$_tgz" "$_url" || { warn "download failed: $_url"; rm -rf "$_tmp"; return 1; }
+    else
+        wget -O "$_tgz" "$_url" || { warn "download failed: $_url"; rm -rf "$_tmp"; return 1; }
+    fi
+    if ! tar -tzf "$_tgz" >/dev/null 2>&1; then
+        warn "downloaded file is not a valid tarball: $_tgz"; rm -rf "$_tmp"; return 1
+    fi
+    tar -xzf "$_tgz" -C "$_tmp" || { warn "failed to extract $_tgz"; rm -rf "$_tmp"; return 1; }
+    _src=""
+    for _d in "$_tmp"/tailscale_*; do
+        [ -f "$_d/tailscaled" ] && [ -f "$_d/tailscale" ] && { _src=$_d; break; }
+    done
+    [ -n "$_src" ] || { warn "tailscaled/tailscale not found in tarball"; rm -rf "$_tmp"; return 1; }
+    mkdir -p "$TS_DIR/bin" "$TS_STATE_DIR" || { warn "cannot create $TS_DIR/bin or $TS_STATE_DIR"; rm -rf "$_tmp"; return 1; }
+    # Stage+rename so a running watcher/daemon never sees a partial binary.
+    cp "$_src/tailscaled" "$TS_DIR/bin/.tailscaled.$$" && chmod 755 "$TS_DIR/bin/.tailscaled.$$" \
+        && mv -f "$TS_DIR/bin/.tailscaled.$$" "$TS_BIN" \
+        || { warn "failed to install tailscaled to $TS_BIN"; rm -rf "$_tmp" "$TS_DIR/bin/.tailscaled.$$"; return 1; }
+    cp "$_src/tailscale" "$TS_DIR/bin/.tailscale.$$" && chmod 755 "$TS_DIR/bin/.tailscale.$$" \
+        && mv -f "$TS_DIR/bin/.tailscale.$$" "$TS_CLI" \
+        || { warn "failed to install tailscale to $TS_CLI"; rm -rf "$_tmp" "$TS_DIR/bin/.tailscale.$$"; return 1; }
+    rm -rf "$_tmp"
+    _v=$("$TS_CLI" version 2>/dev/null | head -n 1)
+    [ -n "$_v" ] || { warn "installed binaries do not run as root from $TS_DIR/bin (exec/SELinux on this device?) — install manually per header prereqs"; return 1; }
+    log "installed tailscale $_v -> $TS_DIR/bin (arch $_arch)"
+    log "next: $0 login   # approve the AuthURL on a fresh device"
+}
+
+# ---------------- login / set hostname ----------------
+# tailscaled alone starts ts0 but stays NeedsLogin; `up` is what triggers
+# auth (prints an AuthURL to approve in a browser, blocks until done) and,
+# when already logged in, applying it again renames the node. DNS/routes
+# acceptance stays off: DNS is per-user on Android (script hosts/dnsproxy)
+# and tailnet routes are handled by rule 500/table 105, not the main table.
+cmd_login() {
+    if [ ! -x "$TS_BIN" ] || [ ! -x "$TS_CLI" ]; then
+        echo "ERROR: tailscale binaries missing in $TS_DIR/bin — run: $0 fetch-tailscale" >&2
+        return 1
+    fi
+    _host=${TS_HOSTNAME:-}
+    if [ -z "$_host" ]; then
+        _host=$(getprop ro.product.device 2>/dev/null | tr -c 'A-Za-z0-9-' '-' | sed 's/^-*//; s/-*$//')
+    fi
+    [ -n "$_host" ] && [ "$_host" != localhost ] || _host=android
+    ensure_tailscale
+    log "tailscale up --hostname=$_host --accept-dns=false --accept-routes=false (open the AuthURL if one is printed)"
+    "$TS_CLI" --socket="$SOCK" up --hostname="$_host" --accept-dns=false --accept-routes=false
+    _rc=$?
+    [ "$_rc" = 0 ] || { warn "tailscale up failed (exit $_rc)"; return "$_rc"; }
+    reconcile 1
+    echo
+    cmd_check
+    _rc=$?
+    [ "$TS_BACKEND" = Running ] && return 0
+    return "$_rc"
 }
 
 # ---------------- install / uninstall ----------------
@@ -987,8 +1149,8 @@ SHEOF
 cmd_install() {
     detect
     if [ "$TS_BIN_OK" != 1 ]; then
-        echo "ERROR: no tailscale binaries in $TS_DIR/bin — install the root" >&2
-        echo "Tailscale service first (see header prereqs), then re-run install." >&2
+        echo "ERROR: no tailscale binaries in $TS_DIR/bin — run: $0 fetch-tailscale" >&2
+        echo "then: $0 login && $0 install   (see header prereqs)" >&2
         exit 1
     fi
     if [ "$Z_ENABLED" = 1 ]; then
@@ -1051,6 +1213,8 @@ cmd_uninstall() {
 # ---------------- dispatch ----------------
 case "$MODE" in
     check)     cmd_check ;;
+    fetch-tailscale) cmd_fetch_tailscale ;;
+    login)     cmd_login ;;
     apply)     reconcile 1; echo; cmd_check ;;
     watch)     cmd_watch ;;
     boot)      cmd_boot ;;
