@@ -4,13 +4,13 @@
   // prompt to the best available zero-cost model across connected providers and
   // falls back to another free model on errors or rate limits.
   "plugins": ["./auto-router"],
-  "model": "opencode/hy4-flash-free",
+  "model": "opencode/auto",
   "agents": {
     "build": {
-      "model": "opencode/hy4-flash-free"
+      "model": "opencode/auto"
     },
     "plan": {
-      "model": "opencode/hy4-flash-free"
+      "model": "opencode/auto"
     }
   },
   "websearch": {
