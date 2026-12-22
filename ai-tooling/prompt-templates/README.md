@@ -11,7 +11,7 @@ any AI coding tool on any machine.
 |----------|--------------|
 | [`universal-ai-tooling-setup-prompt.md`](./universal-ai-tooling-setup-prompt.md) | **NEW** — Analyzes any project (new or existing) and generates optimal AI tooling configs for **ALL major tools**: Copilot, Cursor, Claude Code, Devin, Opencode, Windsurf, Continue, Codex, VS Code, JetBrains AI, Cody, Tabnine. Sets up skills, agents, credit/token optimization, ADRs — works cross-tool |
 | [`local-ai-coding-setup-prompt.md`](./local-ai-coding-setup-prompt.md) | Agent profiles your hardware itself and designs the best **fully local** AI coding setup — Ollama/LM Studio models, quantisation, VRAM/RAM budget, autocomplete + agentic configs |
-| [`opencode-model-comparison-prompt.md`](./opencode-model-comparison-prompt.md) | Inventories **every** chat model in your OpenCode setup (all providers, external ones included) and returns a ranked comparison by context, capability, quality and value |
+| [`opencode-model-comparison-prompt.md`](./opencode-model-comparison-prompt.md) | Inventories **every free** chat model in your OpenCode setup (all providers, external ones included) and returns a ranked comparison by context, capability, quality and value |
 
 ---
 
