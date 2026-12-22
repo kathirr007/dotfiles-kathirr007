@@ -730,6 +730,7 @@ const pluginEntry = "./auto-router";
 
 const defaultConfig = {
   $schema: "https://opencode.ai/config.json",
+  model: "opencode/auto",
   plugins: [pluginEntry],
   mcp: {
     servers: {
@@ -786,6 +787,15 @@ if (fs.existsSync(configPath)) {
     if (Array.isArray(existing.plugins)) {
       if (!existing.plugins.includes(pluginEntry)) existing.plugins.push(pluginEntry);
       config.plugins = existing.plugins;
+    }
+    // Always set default model to auto (user ran this script explicitly)
+    config.model = "opencode/auto";
+    if (existing.agents) {
+      // Update all agents to use auto as well
+      config.agents = {};
+      for (const [key, agent] of Object.entries(existing.agents)) {
+        config.agents[key] = { ...agent, model: "opencode/auto" };
+      }
     }
   } catch (e) {
     console.warn("Could not parse existing config, overwriting:", e.message);
