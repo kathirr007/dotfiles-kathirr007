@@ -43,6 +43,26 @@ const sameModel = (a: AnyModel | AnyRef | undefined | null, b: AnyModel | AnyRef
 
 const isAuto = (model: AnyModel | AnyRef | undefined | null): boolean => sameModel(model, AUTO_REF)
 
+const isLikelyAutoResolved = (model: AnyModel | AnyRef | undefined | null): boolean => {
+  if (!model || !model.providerID || !model.id) return false
+  if (model.providerID !== PROVIDER_ID) return false
+  if (model.id === AUTO_ID) return false
+  // Check if it's a free opencode model that was likely auto-resolved
+  const freeOpencodeModels = new Set([
+    "deepseek-v4.1-flash-free",
+    "muse-ember-1.1-free",
+    "subq-savant-1.4-free",
+    "flint-v1.1-free",
+    "hy4-flash-free",
+    "iceman-free",
+    "nemotron-3.5-super-vl-free",
+    "mimo-v2.6-flash-free",
+    "nemotron-3.5-lightning-free",
+    "big-pickle",
+  ])
+  return freeOpencodeModels.has(model.id)
+}
+
 const listModels = (result: any): AnyModel[] => {
   if (Array.isArray(result)) return result
   if (result && Array.isArray(result.data)) return result.data
@@ -287,6 +307,55 @@ export default Plugin.define({
       return models
     }
 
+    // Read the effective default model selection from the local registry.
+    // Previously this fetched http://localhost:4096/api/config, but the service
+    // listens on a dynamic port and requires auth, so the read always failed and
+    // sessions inheriting the config default (model: null) were never detected.
+    const fetchDefaultModel = async (): Promise<{ providerID: string; model: string } | undefined> => {
+      try {
+        // The client wraps the result as { location, data: Model.Info | null }.
+        const selected: any = await ctx.model.default()
+        const info = selected?.data ?? selected
+        debugLog("default read", selected?.location?.directory ?? ctx.location?.directory, info?.providerID, info?.modelID)
+        if (!info) return undefined
+        const providerID = String(info.providerID ?? "")
+        const model = String(info.modelID ?? info.id ?? "")
+        if (!providerID || !model) return undefined
+        return { providerID, model }
+      } catch (error) {
+        debugLog("default model read failed", String(error))
+        return undefined
+      }
+    }
+
+    let cachedDefaultModel: { providerID: string; model: string } | undefined
+
+    const refreshDefaultModel = async () => {
+      cachedDefaultModel = await fetchDefaultModel()
+      debugLog("default model", cachedDefaultModel)
+    }
+
+    const defaultIsAuto = (): boolean =>
+      cachedDefaultModel?.providerID === PROVIDER_ID && cachedDefaultModel.model === AUTO_ID
+
+    // A zero-cost model under the OpenCode provider that isn't the auto
+    // pseudo-model. Keeps sessions under management after a service restart
+    // cleared in-memory state, and covers free models added after the explicit
+    // list in isLikelyAutoResolved went stale.
+    const isFreeOpencodeModel = (ref: AnyModel | AnyRef | undefined | null): boolean => {
+      if (!ref || ref.providerID !== PROVIDER_ID || ref.id === AUTO_ID) return false
+      const known = cachedModels.find((model) => model.providerID === PROVIDER_ID && model.id === ref.id)
+      return !!known && hasZeroCost(known)
+    }
+
+    // A session is managed when it explicitly uses "auto", was already routed to
+    // a free model, or inherits the config default which is "auto".
+    const sessionUsesAuto = (session: any): boolean =>
+      isAuto(session.model) ||
+      isLikelyAutoResolved(session.model) ||
+      isFreeOpencodeModel(session.model) ||
+      (!session.model && defaultIsAuto())
+
     const isCooling = (model: AnyModel, now: number): boolean => (cooldowns.get(keyOf(model)) ?? 0) > now
 
     const markCooldown = (model: AnyModel, error: any) => {
@@ -485,13 +554,23 @@ export default Plugin.define({
       debugLog("initial model fetch failed", String(error))
     }
 
+    // Read the default model selection so sessions inheriting it are detected
+    await refreshDefaultModel()
+
     registrations.push(
       await ctx.session.hook("prompt", async (event: any) => {
         try {
           const sessionID = String(event.sessionID)
           const session = await ctx.session.get({ sessionID })
 
-          if (isAuto(session.model)) {
+          // Sessions without an explicit model inherit the config default, which
+          // can change; re-read it so detection is always fresh.
+          if (!session.model) await refreshDefaultModel()
+
+          // Check if session uses auto model (explicit, via config default, or likely auto-resolved)
+          const isAutoSession = sessionUsesAuto(session)
+
+          if (isAutoSession) {
             autoSessions.add(sessionID)
           } else if (autoSessions.has(sessionID)) {
             const state = routes.get(sessionID)
@@ -534,8 +613,40 @@ export default Plugin.define({
         async (event: any) => {
           try {
             const sessionID = String(event.sessionID)
+            const session = await ctx.session.get({ sessionID })
+
+            // Sessions without an explicit model inherit the config default, which
+            // can change; re-read it so detection is always fresh.
+            if (!session.model) await refreshDefaultModel()
+
+            // Check if this is an auto session. In-memory tracking counts too:
+            // after a cross-provider switch the session model is no longer an
+            // OpenCode model, but the session is still auto-managed.
+            const isAutoSession = autoSessions.has(sessionID) || sessionUsesAuto(session)
+
+            if (!isAutoSession) return
+
+            // If not in autoSessions yet, add it and set up routing. The failed
+            // model becomes the current key so the mismatch check below still
+            // matches when the request used a different model than the ranked
+            // best (e.g. the model.resolve hook re-picked for this request).
+            if (!autoSessions.has(sessionID)) {
+              autoSessions.add(sessionID)
+              const failedKey = keyOf(event.model)
+              const ranked = await rankCandidates(event, session)
+              if (ranked.length > 0) {
+                routes.set(sessionID, {
+                  candidates: ranked,
+                  tried: new Set([failedKey]),
+                  currentKey: failedKey,
+                  active: true,
+                })
+                debugLog("retry: initialized auto session", sessionID, failedKey)
+              }
+            }
+
             const state = routes.get(sessionID)
-            if (!state || !state.active || !autoSessions.has(sessionID)) return
+            if (!state || !state.active) return
 
             const agent = String(event.agent ?? "")
             if (agent === "title" || agent === "compaction" || agent === "summary") return
@@ -553,7 +664,13 @@ export default Plugin.define({
             }
 
             const failedKey = keyOf(event.model)
-            if (state.currentKey !== failedKey) return
+            if (state.currentKey !== failedKey) {
+              // The request may have used a different model than the route state
+              // (e.g. model.resolve re-picked for this request). Adopt it when it
+              // is a known candidate so the fallback chain keeps working.
+              if (!state.candidates.some((model) => keyOf(model) === failedKey)) return
+              state.currentKey = failedKey
+            }
 
             markCooldown(event.model, error)
             state.tried.add(failedKey)
@@ -586,7 +703,7 @@ export default Plugin.define({
         "experimental.model.resolve",
         async (event: any) => {
           try {
-            if (!isAuto(event.model)) return
+            if (!isAuto(event.model) && !isLikelyAutoResolved(event.model)) return
             if (cachedModels.length === 0) {
               try {
                 await fetchModels()
@@ -628,6 +745,9 @@ export default Plugin.define({
       ) {
         try {
           await fetchModels()
+        } catch {}
+        try {
+          await refreshDefaultModel()
         } catch {}
         return
       }
