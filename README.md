@@ -85,6 +85,22 @@ curl -fsSL ... | bash -s -- 2.3.0
 curl -fsSL ... | bash -s -- --force
 ```
 
+### OpenCode — Auto (free) model router
+
+Adds `opencode/auto` to `/models` — a pseudo-model that picks the best zero-cost model for each prompt from connected providers (opencode/*, nvidia/*) and falls back on rate limits/errors.
+
+**Remote (curl | bash)**
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/kathirr007/dotfiles-kathirr007/main/scripts/setup-opencode-auto-router.sh | bash
+```
+
+**Local clone**
+
+```bash
+./scripts/setup-opencode-auto-router.sh
+```
+
 ### Android (Termux, root) — Play Integrity + Intune fix
 
 **From a local clone**
@@ -276,6 +292,7 @@ chezmoi update   # pulls git changes, applies templates, auto-decrypts .age file
 | `scripts/setup-opencode-search-mcp.sh` | Linux/macOS/Termux | OpenCode-only: TinyFish/Tavily/Exa/Firecrawl MCPs via OAuth, pasted key, or env var (`curl \| bash`) |
 | `scripts/setup-opencode-search-mcp.ps1` | Windows | Same for Windows PowerShell (`irm ... \| iex`) |
 | `scripts/update-opencode.sh` | Termux | Reinstalls latest OpenCode CLI with Termux glibc patch (`curl \| bash`) |
+| `scripts/setup-opencode-auto-router.sh` | Linux/macOS/Termux | Adds "Auto (free)" model to OpenCode — routes each prompt to best zero-cost model (opencode/* + nvidia/*) with fallback on rate limits/errors (`curl \| bash`) |
 | `scripts/playintegrity-fix.sh` | Android (Termux, root) | Play Integrity STRONG + Intune compliance fixer — installs/updates TEESimulator (+canary for RKP keyboxes), refreshes keybox + Pixel fingerprint, covers work-profile apps, fixes HMA-OSS scope blocking the Company Portal broker, clears verdict caches, installs keybox auto-rotation watchdog. Idempotent/resumable; reboot-and-rerun when prompted. `--dry-run` previews, `--cleanup` deletes orphans/expired backups |
 | `scripts/android-3vpn-coexist.sh` | Android (Termux, root) | Run Tailscale (root daemon) + Happ (main user) + Zscaler (work profile) simultaneously — auto-detects the service set (three-way with a work profile, two-way Tailscale+Happ without one; `WORK_PROFILE_ID`/`DISABLE_ZSCALER` override), fixes the CGNAT overlap (rule 450/table 1051 carves Zscaler's 100.64/16 to its tunnel while tailnet /32s stay on ts0), keeps tailscaled's main-table default on the physical network so Happ can't trap it, and verifies with per-UID route probes (representative proxied UIDs from each agent's ranges). Modes: `check [--strict]` (LIMITED without root), `apply`, `watch`, `install` (service.d boot hook), `uninstall`, `boot`. Root required except limited check |
 
