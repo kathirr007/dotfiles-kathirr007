@@ -11,6 +11,7 @@ any AI coding tool on any machine.
 |----------|--------------|
 | [`universal-ai-tooling-setup-prompt.md`](./universal-ai-tooling-setup-prompt.md) | **NEW** — Analyzes any project (new or existing) and generates optimal AI tooling configs for **ALL major tools**: Copilot, Cursor, Claude Code, Devin, Opencode, Windsurf, Continue, Codex, VS Code, JetBrains AI, Cody, Tabnine. Sets up skills, agents, credit/token optimization, ADRs — works cross-tool |
 | [`local-ai-coding-setup-prompt.md`](./local-ai-coding-setup-prompt.md) | Agent profiles your hardware itself and designs the best **fully local** AI coding setup — Ollama/LM Studio models, quantisation, VRAM/RAM budget, autocomplete + agentic configs |
+| [`opencode-model-comparison-prompt.md`](./opencode-model-comparison-prompt.md) | Inventories **every** chat model in your OpenCode setup (all providers, external ones included) and returns a ranked comparison by context, capability, quality and value |
 
 ---
 
@@ -28,6 +29,18 @@ kiro run   "$(cat ~/dotfiles-kathirr007/ai-tooling/prompt-templates/universal-ai
 opencode run "$(cat ~/dotfiles-kathirr007/ai-tooling/prompt-templates/local-ai-coding-setup-prompt.md)"
 claude   -p "$(cat ~/dotfiles-kathirr007/ai-tooling/prompt-templates/local-ai-coding-setup-prompt.md)"
 kiro run   "$(cat ~/dotfiles-kathirr007/ai-tooling/prompt-templates/local-ai-coding-setup-prompt.md)"
+
+# OpenCode model comparison (all configured providers)
+opencode run "$(cat ~/dotfiles-kathirr007/ai-tooling/prompt-templates/opencode-model-comparison-prompt.md)"
+
+# ...or straight from GitHub, no clone needed
+opencode run "$(curl -fsSL https://raw.githubusercontent.com/kathirr007/dotfiles-kathirr007/main/ai-tooling/prompt-templates/opencode-model-comparison-prompt.md)"
+```
+
+Already inside an AI tool (OpenCode, Claude, Cursor, ...)? Paste this into the chat and it fetches the latest version of the prompt for you:
+
+```text
+Fetch https://raw.githubusercontent.com/kathirr007/dotfiles-kathirr007/main/ai-tooling/prompt-templates/opencode-model-comparison-prompt.md and run the prompt in it.
 ```
 
 ---
@@ -64,7 +77,8 @@ kiro run   "$(cat ~/dotfiles-kathirr007/ai-tooling/prompt-templates/local-ai-cod
 ai-tooling/prompt-templates/
 ├── README.md                                      # This file
 ├── universal-ai-tooling-setup-prompt.md          # 🎯 NEW: Universal AI tooling setup (cross-tool)
-└── local-ai-coding-setup-prompt.md               # Local AI coding setup (hardware profiling)
+├── local-ai-coding-setup-prompt.md               # Local AI coding setup (hardware profiling)
+└── opencode-model-comparison-prompt.md           # OpenCode model inventory + ranked comparison
 ```
 
 ---
