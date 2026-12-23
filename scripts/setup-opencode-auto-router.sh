@@ -1,6 +1,8 @@
 #!/usr/bin/env bash
 # setup-auto-router.sh
-# Installs the "Auto (free)" model router plugin for OpenCode.
+# Installs the "Auto (free)" model router plugin for OpenCode and sets it
+# as the default model. Only "plugins" and "model" in the config are
+# touched; every other setting is preserved.
 # Run once per user/machine. Idempotent — safe to re-run.
 
 set -euo pipefail
@@ -889,24 +891,28 @@ export default Plugin.define({
 })
 PLUGIN_EOF
 
-# 3. Ensure the plugin entry exists in the config.
-#    Only the "plugins" array is touched: the entry is added if missing and
-#    every other setting (model, mcp, permissions, ...) is preserved. If the
-#    entry is already present the file is not modified at all.
+# 3. Ensure the plugin entry and default model exist in the config.
+#    Only "plugins" and "model" are touched; every other setting is
+#    preserved. If both are already in place the file is not modified.
 log "Checking config at $CONFIG_FILE"
 
 cat >/tmp/opencode-merge-config.mjs <<'NODE_EOF'
 import fs from "fs";
 
-// Minimal config updater: ensures the auto-router plugin entry exists in the
-// "plugins" array and changes nothing else. Comments, formatting, key order,
-// and every other setting are preserved; if the entry is already present the
-// file is not touched at all. When automatic editing is not safe (unparseable
-// or unexpected config), the file is left untouched and manual instructions
-// are printed instead.
+// Minimal config updater for the auto-router plugin.
+//
+// It touches exactly two keys and nothing else:
+//   1. "plugins" — ensures the "./auto-router" entry exists
+//   2. "model"   — ensures the default is "opencode/auto"
+//
+// Comments, formatting, key order, and every other setting are preserved.
+// When both keys are already in place the file is not touched at all. When
+// automatic editing is not safe (unparseable or unexpected config), the file
+// is left untouched and manual instructions are printed instead.
 
 const configPath = process.argv[2];
 const pluginEntry = "./auto-router";
+const MODEL_TARGET = "opencode/auto";
 
 // Strip // and /* */ comments (string-aware) so the result can be parsed.
 function stripComments(raw) {
@@ -945,10 +951,11 @@ function stripComments(raw) {
   return stripped;
 }
 
-// Locate the root "{" and the top-level "plugins" array bounds in the raw
-// text, ignoring comments and strings. Positions are offsets into `raw`.
+// Locate the root "{" and the top-level "plugins" array / "model" value in
+// the raw text, ignoring comments and strings. Positions are offsets into
+// `raw`. Also reports whether the root object already has any keys.
 function scanConfig(raw) {
-  const result = { firstBrace: -1, pluginsOpen: -1, pluginsClose: -1 };
+  const result = { firstBrace: -1, pluginsOpen: -1, pluginsClose: -1, modelKeyFound: false, modelValue: null, rootKeySeen: false };
   let inLine = false, inBlock = false;
   let braceDepth = 0, arrDepth = 0, markArr = false;
   for (let i = 0; i < raw.length; i++) {
@@ -956,8 +963,8 @@ function scanConfig(raw) {
     if (inLine) { if (ch === "\n") inLine = false; continue; }
     if (inBlock) { if (ch === "*" && next === "/") { inBlock = false; i++; } continue; }
     if (ch === '"' || ch === "'" || ch === "`") {
-      // Read the whole quoted token; if it is a root-level key named
-      // "plugins" followed by ":", locate the value's "[".
+      // Read the whole quoted token; if it is a root-level key followed by
+      // ":", locate its value.
       const start = i;
       let j = i + 1;
       while (j < raw.length) {
@@ -968,13 +975,28 @@ function scanConfig(raw) {
       }
       let k = j + 1;
       while (k < raw.length && /\s/.test(raw[k])) k++;
-      if (raw[k] === ":" && braceDepth === 1 && result.pluginsOpen < 0) {
+      if (raw[k] === ":" && braceDepth === 1) {
         const str = raw.slice(start + 1, j);
-        if (str === "plugins") {
+        if (str === "plugins" && result.pluginsOpen < 0) {
           let v = k + 1;
           while (v < raw.length && /\s/.test(raw[v])) v++;
           if (raw[v] === "[") result.pluginsOpen = v;
+        } else if (str === "model" && !result.modelKeyFound) {
+          result.modelKeyFound = true;
+          let v = k + 1;
+          while (v < raw.length && /\s/.test(raw[v])) v++;
+          if (raw[v] === '"') {
+            let e = v + 1;
+            while (e < raw.length) {
+              const c3 = raw[e];
+              if (c3 === "\\") { e += 2; continue; }
+              if (c3 === '"') break;
+              e++;
+            }
+            if (e < raw.length) result.modelValue = { start: v, end: e };
+          }
         }
+        result.rootKeySeen = true;
       }
       i = j;
       continue;
@@ -996,8 +1018,19 @@ function scanConfig(raw) {
   return result;
 }
 
-// Insert the entry into the raw text without reformatting anything else.
-function insertEntry(raw, existing) {
+// Insert a new top-level key right after the root opening brace.
+function insertKeyAfterBrace(raw, scan, key, valueJson) {
+  if (scan.firstBrace < 0) return null;
+  const after = raw.slice(scan.firstBrace + 1);
+  const comma = scan.rootKeySeen ? "," : "";
+  const m = after.match(/\n([ \t]*)\S/);
+  const indent = m ? m[1] : "  ";
+  const line = `${indent}"${key}": ${valueJson}${comma}`;
+  return raw.slice(0, scan.firstBrace + 1) + "\n" + line + after;
+}
+
+// Ensure the plugin entry exists in the "plugins" array.
+function editPlugins(raw) {
   const scan = scanConfig(raw);
   const json = JSON.stringify(pluginEntry);
   if (scan.pluginsOpen >= 0 && scan.pluginsClose > scan.pluginsOpen) {
@@ -1019,28 +1052,43 @@ function insertEntry(raw, existing) {
     // Single-line array: append inline.
     return raw.slice(0, open + 1) + body.replace(/\s*$/, "") + ", " + json + trailing + raw.slice(close);
   }
-  // No plugins key: add one right after the root opening brace.
-  if (scan.firstBrace < 0) return null;
-  const after = raw.slice(scan.firstBrace + 1);
-  const hasKeys = Object.keys(existing).length > 0;
-  const m = after.match(/\n([ \t]*)\S/);
-  const indent = m ? m[1] : "  ";
-  const line = `${indent}"plugins": [${json}]${hasKeys ? "," : ""}`;
-  return raw.slice(0, scan.firstBrace + 1) + "\n" + line + after;
+  // No plugins key: add one.
+  return insertKeyAfterBrace(raw, scan, "plugins", `[${json}]`);
 }
 
-// The edited text must parse and differ from the original only in plugins.
+// Ensure the default model is "opencode/auto".
+function editModel(raw, existing) {
+  if (existing.model === MODEL_TARGET) return { text: raw, changed: false };
+  const scan = scanConfig(raw);
+  if (scan.modelValue) {
+    // Replace the existing string value in place.
+    const text =
+      raw.slice(0, scan.modelValue.start) +
+      JSON.stringify(MODEL_TARGET) +
+      raw.slice(scan.modelValue.end + 1);
+    return { text, changed: true };
+  }
+  if (scan.modelKeyFound) return null; // non-string model value: do not touch
+  const text = insertKeyAfterBrace(raw, scan, "model", JSON.stringify(MODEL_TARGET));
+  return text === null ? null : { text, changed: true };
+}
+
+// The edited text must parse and differ from the original only in plugins
+// and model.
 function validate(updatedRaw, existing) {
   try {
     const parsed = JSON.parse(stripComments(updatedRaw.replace(/^\uFEFF/, "")));
     if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return false;
     if (!Array.isArray(parsed.plugins) || !parsed.plugins.includes(pluginEntry)) return false;
+    if (parsed.model !== MODEL_TARGET) return false;
     for (const key of Object.keys(existing)) {
-      if (key === "plugins") continue;
+      if (key === "plugins" || key === "model") continue;
       if (JSON.stringify(parsed[key]) !== JSON.stringify(existing[key])) return false;
     }
-    const expectedKeys = Object.keys(existing).length + (Array.isArray(existing.plugins) ? 0 : 1);
-    if (Object.keys(parsed).length !== expectedKeys) return false;
+    let expected = Object.keys(existing).length;
+    if (!Object.prototype.hasOwnProperty.call(existing, "plugins")) expected++;
+    if (!Object.prototype.hasOwnProperty.call(existing, "model")) expected++;
+    if (Object.keys(parsed).length !== expected) return false;
     return true;
   } catch {
     return false;
@@ -1048,13 +1096,16 @@ function validate(updatedRaw, existing) {
 }
 
 function manualHelp() {
-  console.warn('Could not update the config automatically; it was left untouched.');
-  console.warn(`Add this entry to the "plugins" array manually: ${pluginEntry}`);
+  console.warn("Could not update the config automatically; it was left untouched.");
+  console.warn(`Add "${pluginEntry}" to the "plugins" array and set "model" to "${MODEL_TARGET}" manually.`);
 }
 
 if (!fs.existsSync(configPath)) {
-  fs.writeFileSync(configPath, JSON.stringify({ plugins: [pluginEntry] }, null, 2) + "\n");
-  console.log("Created config with plugin entry:", configPath);
+  fs.writeFileSync(
+    configPath,
+    JSON.stringify({ model: MODEL_TARGET, plugins: [pluginEntry] }, null, 2) + "\n",
+  );
+  console.log(`Created config with the plugin entry and default model "${MODEL_TARGET}":`, configPath);
   process.exit(0);
 }
 
@@ -1072,27 +1123,59 @@ if (!existing || typeof existing !== "object" || Array.isArray(existing)) {
   manualHelp();
   process.exit(0);
 }
-
-const plugins = Array.isArray(existing.plugins) ? existing.plugins : [];
-if (plugins.includes(pluginEntry)) {
-  console.log("Plugin entry already present; config left untouched.");
+if (Object.prototype.hasOwnProperty.call(existing, "plugins") && !Array.isArray(existing.plugins)) {
+  console.warn('"plugins" is not an array; the config was left untouched.');
+  manualHelp();
+  process.exit(0);
+}
+if (Object.prototype.hasOwnProperty.call(existing, "model") && typeof existing.model !== "string") {
+  console.warn('"model" is not a string; the config was left untouched.');
+  manualHelp();
   process.exit(0);
 }
 
-let updated = null;
-try {
-  updated = insertEntry(raw, existing);
-} catch {
-  updated = null;
+const plugins = Array.isArray(existing.plugins) ? existing.plugins : [];
+const needPlugins = !plugins.includes(pluginEntry);
+const needModel = existing.model !== MODEL_TARGET;
+
+if (!needPlugins && !needModel) {
+  console.log("Plugin entry and default model already in place; config left untouched.");
+  process.exit(0);
 }
-if (updated === null || !validate(updated, existing)) {
+
+let text = raw;
+if (needModel) {
+  const result = editModel(text, existing);
+  if (result === null) {
+    console.warn('Could not set the default model safely; the config was left untouched.');
+    manualHelp();
+    process.exit(0);
+  }
+  text = result.text;
+}
+if (needPlugins) {
+  const updated = editPlugins(text);
+  if (updated === null) {
+    console.warn("Could not add the plugin entry safely; the config was left untouched.");
+    manualHelp();
+    process.exit(0);
+  }
+  text = updated;
+}
+
+if (!validate(text, existing)) {
   console.warn("Could not edit the config safely; it was left untouched.");
   manualHelp();
   process.exit(0);
 }
 
-fs.writeFileSync(configPath, updated);
-console.log("Added the plugin entry; all other settings preserved:", configPath);
+fs.writeFileSync(configPath, text);
+if (needModel) {
+  const was = existing.model === undefined ? "(not set)" : existing.model;
+  console.log(`Default model set to ${MODEL_TARGET} (was: ${was})`);
+}
+if (needPlugins) console.log(`Plugin entry "${pluginEntry}" added to "plugins"`);
+console.log("All other settings preserved:", configPath);
 NODE_EOF
 
 node /tmp/opencode-merge-config.mjs "$CONFIG_FILE"
@@ -1105,6 +1188,35 @@ if command -v opencode >/dev/null 2>&1; then
 else
   warn "opencode CLI not in PATH; restart shell or run 'opencode plugin list' manually"
 fi
+cat <<'HOWTO'
 
-log "Done. Restart OpenCode (or run 'opencode plugin list') to activate."
-log "Debug: set OPENCODE_AUTO_ROUTER_DEBUG=1 to see routing logs in /tmp/opencode/auto-router.log"
+======================================================================
+ Auto (free) router — what was set up and how it works
+======================================================================
+ * "Auto (free)" was added to /models and set as the default model,
+   so every new session uses it automatically.
+
+ * Each prompt is routed to the best available zero-cost model across
+   all connected providers (ranked for coding, reasoning, speed,
+   vision, and context size).
+
+ * If a model hits a rate limit or errors, the session automatically
+   falls back to the next best free model and continues.
+
+ * After each turn, an auto session switches back to "Auto (free)".
+
+ * Models you pick manually from /models are respected: the plugin
+   never switches or resets them until you change the selection.
+
+ * Change the default: edit "model" in
+   ~/.config/opencode/opencode.jsonc (any "provider/model" value).
+
+ * Disable the router: remove "./auto-router" from "plugins" and set
+   "model" back to the default you want.
+
+ * Debug routing: start OpenCode with OPENCODE_AUTO_ROUTER_DEBUG=1;
+   logs go to /tmp/opencode/auto-router.log
+======================================================================
+
+HOWTO
+log "Done. Restart OpenCode to activate the plugin."
