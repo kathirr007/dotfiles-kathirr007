@@ -889,35 +889,27 @@ export default Plugin.define({
 })
 PLUGIN_EOF
 
-# 3. Update or create the config file using a Node script
-log "Updating config at $CONFIG_FILE"
+# 3. Ensure the plugin entry exists in the config.
+#    Only the "plugins" array is touched: the entry is added if missing and
+#    every other setting (model, mcp, permissions, ...) is preserved. If the
+#    entry is already present the file is not modified at all.
+log "Checking config at $CONFIG_FILE"
 
 cat >/tmp/opencode-merge-config.mjs <<'NODE_EOF'
 import fs from "fs";
 
+// Minimal config updater: ensures the auto-router plugin entry exists in the
+// "plugins" array and changes nothing else. Comments, formatting, key order,
+// and every other setting are preserved; if the entry is already present the
+// file is not touched at all. When automatic editing is not safe (unparseable
+// or unexpected config), the file is left untouched and manual instructions
+// are printed instead.
+
 const configPath = process.argv[2];
 const pluginEntry = "./auto-router";
 
-const defaultConfig = {
-  $schema: "https://opencode.ai/config.json",
-  model: "opencode/auto",
-  plugins: [pluginEntry],
-  mcp: {
-    servers: {
-      exa: { type: "remote", url: "https://mcp.exa.ai/mcp?login" },
-      tavily: { type: "remote", url: "https://mcp.tavily.com/mcp/" },
-      parallel: { type: "remote", url: "https://mcp.parallel.ai/mcp?login" },
-      tinyfish: { type: "remote", url: "https://agent.tinyfish.ai/mcp" },
-      firecrawl: { type: "remote", url: "https://mcp.firecrawl.dev/v2/mcp-oauth" },
-    },
-  },
-};
-
-let config = { ...defaultConfig };
-
-if (fs.existsSync(configPath)) {
-  const raw = fs.readFileSync(configPath, "utf8");
-  // Better comment stripping: handle both // and /* */, but not inside strings
+// Strip // and /* */ comments (string-aware) so the result can be parsed.
+function stripComments(raw) {
   let stripped = "";
   let inString = false;
   let stringChar = "";
@@ -926,7 +918,7 @@ if (fs.existsSync(configPath)) {
   for (let i = 0; i < raw.length; i++) {
     const ch = raw[i];
     const next = raw[i + 1];
-    
+
     if (inLineComment) {
       if (ch === "\n") inLineComment = false;
       continue;
@@ -950,62 +942,157 @@ if (fs.existsSync(configPath)) {
     if (ch === "/" && next === "*") { inBlockComment = true; i++; continue; }
     stripped += ch;
   }
-  
-  try {
-    const existing = JSON.parse(stripped);
-    if (existing.mcp?.servers) config.mcp.servers = { ...config.mcp.servers, ...existing.mcp.servers };
-    if (Array.isArray(existing.plugins)) {
-      if (!existing.plugins.includes(pluginEntry)) existing.plugins.push(pluginEntry);
-      config.plugins = existing.plugins;
-    }
-    // Always set default model to auto (user ran this script explicitly)
-    config.model = "opencode/auto";
-    if (existing.agents) {
-      // Update all agents to use auto as well
-      config.agents = {};
-      for (const [key, agent] of Object.entries(existing.agents)) {
-        config.agents[key] = { ...agent, model: "opencode/auto" };
+  return stripped;
+}
+
+// Locate the root "{" and the top-level "plugins" array bounds in the raw
+// text, ignoring comments and strings. Positions are offsets into `raw`.
+function scanConfig(raw) {
+  const result = { firstBrace: -1, pluginsOpen: -1, pluginsClose: -1 };
+  let inLine = false, inBlock = false;
+  let braceDepth = 0, arrDepth = 0, markArr = false;
+  for (let i = 0; i < raw.length; i++) {
+    const ch = raw[i], next = raw[i + 1];
+    if (inLine) { if (ch === "\n") inLine = false; continue; }
+    if (inBlock) { if (ch === "*" && next === "/") { inBlock = false; i++; } continue; }
+    if (ch === '"' || ch === "'" || ch === "`") {
+      // Read the whole quoted token; if it is a root-level key named
+      // "plugins" followed by ":", locate the value's "[".
+      const start = i;
+      let j = i + 1;
+      while (j < raw.length) {
+        const c2 = raw[j];
+        if (c2 === "\\") { j += 2; continue; }
+        if (c2 === ch) break;
+        j++;
       }
+      let k = j + 1;
+      while (k < raw.length && /\s/.test(raw[k])) k++;
+      if (raw[k] === ":" && braceDepth === 1 && result.pluginsOpen < 0) {
+        const str = raw.slice(start + 1, j);
+        if (str === "plugins") {
+          let v = k + 1;
+          while (v < raw.length && /\s/.test(raw[v])) v++;
+          if (raw[v] === "[") result.pluginsOpen = v;
+        }
+      }
+      i = j;
+      continue;
     }
-  } catch (e) {
-    console.warn("Could not parse existing config, overwriting:", e.message);
+    if (ch === "/" && next === "/") { inLine = true; i++; continue; }
+    if (ch === "/" && next === "*") { inBlock = true; i++; continue; }
+    if (ch === "{") {
+      braceDepth++;
+      if (result.firstBrace < 0 && braceDepth === 1) result.firstBrace = i;
+    } else if (ch === "}") braceDepth--;
+    else if (ch === "[") {
+      if (result.pluginsOpen === i) markArr = true;
+      arrDepth++;
+    } else if (ch === "]") {
+      if (markArr && arrDepth === 1) { result.pluginsClose = i; markArr = false; }
+      arrDepth--;
+    }
+  }
+  return result;
+}
+
+// Insert the entry into the raw text without reformatting anything else.
+function insertEntry(raw, existing) {
+  const scan = scanConfig(raw);
+  const json = JSON.stringify(pluginEntry);
+  if (scan.pluginsOpen >= 0 && scan.pluginsClose > scan.pluginsOpen) {
+    const open = scan.pluginsOpen, close = scan.pluginsClose;
+    const inner = raw.slice(open + 1, close);
+    if (!inner.trim()) {
+      // Empty array: [ -> ["./auto-router"]
+      return raw.slice(0, open + 1) + json + raw.slice(close);
+    }
+    const trailing = inner.match(/\s*$/)[0];
+    const body = inner.slice(0, inner.length - trailing.length);
+    if (body.includes("\n")) {
+      // Multi-line array: append a new line matching the item indentation.
+      const lines = body.split("\n");
+      const indent = (lines[lines.length - 1].match(/^[ \t]*/) || ["  "])[0];
+      const newBody = body.replace(/\s*$/, "") + ",\n" + indent + json;
+      return raw.slice(0, open + 1) + newBody + trailing + raw.slice(close);
+    }
+    // Single-line array: append inline.
+    return raw.slice(0, open + 1) + body.replace(/\s*$/, "") + ", " + json + trailing + raw.slice(close);
+  }
+  // No plugins key: add one right after the root opening brace.
+  if (scan.firstBrace < 0) return null;
+  const after = raw.slice(scan.firstBrace + 1);
+  const hasKeys = Object.keys(existing).length > 0;
+  const m = after.match(/\n([ \t]*)\S/);
+  const indent = m ? m[1] : "  ";
+  const line = `${indent}"plugins": [${json}]${hasKeys ? "," : ""}`;
+  return raw.slice(0, scan.firstBrace + 1) + "\n" + line + after;
+}
+
+// The edited text must parse and differ from the original only in plugins.
+function validate(updatedRaw, existing) {
+  try {
+    const parsed = JSON.parse(stripComments(updatedRaw.replace(/^\uFEFF/, "")));
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return false;
+    if (!Array.isArray(parsed.plugins) || !parsed.plugins.includes(pluginEntry)) return false;
+    for (const key of Object.keys(existing)) {
+      if (key === "plugins") continue;
+      if (JSON.stringify(parsed[key]) !== JSON.stringify(existing[key])) return false;
+    }
+    const expectedKeys = Object.keys(existing).length + (Array.isArray(existing.plugins) ? 0 : 1);
+    if (Object.keys(parsed).length !== expectedKeys) return false;
+    return true;
+  } catch {
+    return false;
   }
 }
 
-function toJSONC(obj, indent = 2) {
-  const seen = new WeakSet();
-  function stringify(val, depth = 0) {
-    const sp = " ".repeat(depth * indent);
-    const spInner = " ".repeat((depth + 1) * indent);
-    if (val === null) return "null";
-    if (Array.isArray(val)) {
-      if (val.length === 0) return "[]";
-      return "[\n" + val.map(v => spInner + stringify(v, depth + 1)).join(",\n") + "\n" + sp + "]";
-    }
-    if (typeof val === "object") {
-      if (seen.has(val)) return '"[Circular]"';
-      seen.add(val);
-      const keys = Object.keys(val);
-      if (keys.length === 0) return "{}";
-      return "{\n" + keys.map(k => {
-        const v = val[k];
-        let prefix = "";
-        if (k === "plugins") prefix = "// Adds \"Auto (free)\" (opencode/auto) to /models. When selected, it routes each\n  // prompt to the best available zero-cost model across connected providers and\n  // falls back to another free model on errors or rate limits.\n  ";
-        if (k === "exa") prefix = "// Exa — keyless search works; ?login enables OAuth for Exa Agent + higher limits\n  ";
-        if (k === "tavily") prefix = "// Tavily — no key triggers OAuth sign-in (free plan: 1,000 credits/month)\n  ";
-        if (k === "parallel") prefix = "// Parallel — ?login enables OAuth (adds web_research + higher rate limits)\n  ";
-        if (k === "tinyfish") prefix = "// TinyFish — hosted server, OAuth sign-in on first connection\n  ";
-        if (k === "firecrawl") prefix = "// Firecrawl — OAuth sign-in via /mcps. Enabled now for connection, then\n  // disable in config once you're done testing.\n  ";
-        return spInner + prefix + JSON.stringify(k) + ": " + stringify(v, depth + 1);
-      }).join(",\n") + "\n" + sp + "}";
-    }
-    return JSON.stringify(val);
-  }
-  return stringify(obj);
+function manualHelp() {
+  console.warn('Could not update the config automatically; it was left untouched.');
+  console.warn(`Add this entry to the "plugins" array manually: ${pluginEntry}`);
 }
 
-fs.writeFileSync(configPath, toJSONC(config) + "\n");
-console.log("Config written to", configPath);
+if (!fs.existsSync(configPath)) {
+  fs.writeFileSync(configPath, JSON.stringify({ plugins: [pluginEntry] }, null, 2) + "\n");
+  console.log("Created config with plugin entry:", configPath);
+  process.exit(0);
+}
+
+const raw = fs.readFileSync(configPath, "utf8");
+let existing;
+try {
+  existing = JSON.parse(stripComments(raw.replace(/^\uFEFF/, "")));
+} catch (e) {
+  console.warn(`Could not parse the existing config (${e.message}); it was left untouched.`);
+  manualHelp();
+  process.exit(0);
+}
+if (!existing || typeof existing !== "object" || Array.isArray(existing)) {
+  console.warn("Unexpected config shape; it was left untouched.");
+  manualHelp();
+  process.exit(0);
+}
+
+const plugins = Array.isArray(existing.plugins) ? existing.plugins : [];
+if (plugins.includes(pluginEntry)) {
+  console.log("Plugin entry already present; config left untouched.");
+  process.exit(0);
+}
+
+let updated = null;
+try {
+  updated = insertEntry(raw, existing);
+} catch {
+  updated = null;
+}
+if (updated === null || !validate(updated, existing)) {
+  console.warn("Could not edit the config safely; it was left untouched.");
+  manualHelp();
+  process.exit(0);
+}
+
+fs.writeFileSync(configPath, updated);
+console.log("Added the plugin entry; all other settings preserved:", configPath);
 NODE_EOF
 
 node /tmp/opencode-merge-config.mjs "$CONFIG_FILE"
