@@ -1,5 +1,6 @@
 import { Plugin } from "@opencode/plugin"
-import { appendFileSync, statSync } from "node:fs"
+import { appendFileSync, mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs"
+import { homedir } from "node:os"
 import { fileURLToPath } from "node:url"
 
 const PROVIDER_ID = "opencode"
@@ -43,24 +44,66 @@ const sameModel = (a: AnyModel | AnyRef | undefined | null, b: AnyModel | AnyRef
 
 const isAuto = (model: AnyModel | AnyRef | undefined | null): boolean => sameModel(model, AUTO_REF)
 
-const isLikelyAutoResolved = (model: AnyModel | AnyRef | undefined | null): boolean => {
-  if (!model || !model.providerID || !model.id) return false
-  if (model.providerID !== PROVIDER_ID) return false
-  if (model.id === AUTO_ID) return false
-  // Check if it's a free opencode model that was likely auto-resolved
-  const freeOpencodeModels = new Set([
-    "deepseek-v4.1-flash-free",
-    "muse-ember-1.1-free",
-    "subq-savant-1.4-free",
-    "flint-v1.1-free",
-    "hy4-flash-free",
-    "iceman-free",
-    "nemotron-3.5-super-vl-free",
-    "mimo-v2.6-flash-free",
-    "nemotron-3.5-lightning-free",
-    "big-pickle",
-  ])
-  return freeOpencodeModels.has(model.id)
+// Route marks remember which sessions the plugin itself routed to a concrete
+// model. They persist across restarts and are shared by every plugin instance
+// (one per location) through a small state file. A session is only managed
+// while it sits on a model the plugin routed it to (or on "auto"/the config
+// default), so a model the user picks manually in /models is never touched.
+const MARK_TTL = 30 * 24 * HOUR
+const MARK_MAX_ENTRIES = 500
+
+const stateDir = `${homedir()}/.local/state/opencode/auto-router`
+const stateFile = `${stateDir}/route-marks.json`
+
+type RouteMark = { key: string; at: number }
+
+const readMarks = (): Record<string, RouteMark> => {
+  try {
+    const raw = JSON.parse(readFileSync(stateFile, "utf8"))
+    const source =
+      raw && typeof raw === "object" && raw.marks && typeof raw.marks === "object" ? raw.marks : {}
+    const cutoff = Date.now() - MARK_TTL
+    const marks: Record<string, RouteMark> = {}
+    for (const [sessionID, mark] of Object.entries(source as Record<string, any>)) {
+      if (mark && typeof mark.key === "string" && Number(mark.at) >= cutoff) {
+        marks[sessionID] = { key: mark.key, at: Number(mark.at) }
+      }
+    }
+    return marks
+  } catch {
+    return {}
+  }
+}
+
+const writeMarks = (marks: Record<string, RouteMark>) => {
+  try {
+    mkdirSync(stateDir, { recursive: true })
+    const newest = Object.entries(marks)
+      .sort((a, b) => b[1].at - a[1].at)
+      .slice(0, MARK_MAX_ENTRIES)
+    writeFileSync(stateFile, JSON.stringify({ marks: Object.fromEntries(newest) }))
+  } catch {}
+}
+
+const setRouteMark = (sessionID: string, key: string) => {
+  const marks = readMarks()
+  marks[sessionID] = { key, at: Date.now() }
+  writeMarks(marks)
+  debugLog("mark set", sessionID, key)
+}
+
+const clearRouteMark = (sessionID: string) => {
+  const marks = readMarks()
+  if (!(sessionID in marks)) return
+  delete marks[sessionID]
+  writeMarks(marks)
+  debugLog("mark cleared", sessionID)
+}
+
+const hasRouteMark = (sessionID: string, model: AnyModel | AnyRef | undefined | null): boolean => {
+  if (!sessionID || !model || !model.providerID || !model.id) return false
+  const mark = readMarks()[sessionID]
+  return !!mark && mark.key === keyOf(model)
 }
 
 const listModels = (result: any): AnyModel[] => {
@@ -338,23 +381,16 @@ export default Plugin.define({
     const defaultIsAuto = (): boolean =>
       cachedDefaultModel?.providerID === PROVIDER_ID && cachedDefaultModel.model === AUTO_ID
 
-    // A zero-cost model under the OpenCode provider that isn't the auto
-    // pseudo-model. Keeps sessions under management after a service restart
-    // cleared in-memory state, and covers free models added after the explicit
-    // list in isLikelyAutoResolved went stale.
-    const isFreeOpencodeModel = (ref: AnyModel | AnyRef | undefined | null): boolean => {
-      if (!ref || ref.providerID !== PROVIDER_ID || ref.id === AUTO_ID) return false
-      const known = cachedModels.find((model) => model.providerID === PROVIDER_ID && model.id === ref.id)
-      return !!known && hasZeroCost(known)
+    // A session is managed when it explicitly uses "auto", inherits the config
+    // default which is "auto", or sits on a model the plugin itself routed it to
+    // (a persisted route mark). Any other model — including a free model the
+    // user picked manually in /models — is a manual selection and is left
+    // untouched until the user changes it.
+    const sessionUsesAuto = (sessionID: string, session: any): boolean => {
+      if (isAuto(session.model)) return true
+      if (!session.model) return defaultIsAuto()
+      return hasRouteMark(sessionID, session.model)
     }
-
-    // A session is managed when it explicitly uses "auto", was already routed to
-    // a free model, or inherits the config default which is "auto".
-    const sessionUsesAuto = (session: any): boolean =>
-      isAuto(session.model) ||
-      isLikelyAutoResolved(session.model) ||
-      isFreeOpencodeModel(session.model) ||
-      (!session.model && defaultIsAuto())
 
     const isCooling = (model: AnyModel, now: number): boolean => (cooldowns.get(keyOf(model)) ?? 0) > now
 
@@ -407,6 +443,10 @@ export default Plugin.define({
       expectSwitch(sessionID, ref)
       try {
         await ctx.session.switchModel({ sessionID, model: { providerID: ref.providerID, id: ref.id } })
+        // Persist the routing decision so the session stays managed across
+        // restarts; restoring to auto clears the mark.
+        if (isAuto(ref)) clearRouteMark(sessionID)
+        else setRouteMark(sessionID, keyOf(ref))
       } catch (error) {
         forgetExpected(sessionID, ref)
         throw error
@@ -567,8 +607,9 @@ export default Plugin.define({
           // can change; re-read it so detection is always fresh.
           if (!session.model) await refreshDefaultModel()
 
-          // Check if session uses auto model (explicit, via config default, or likely auto-resolved)
-          const isAutoSession = sessionUsesAuto(session)
+          // Check if this session is auto-managed (explicit auto, config default,
+          // or a model the plugin routed it to)
+          const isAutoSession = sessionUsesAuto(sessionID, session)
 
           if (isAutoSession) {
             autoSessions.add(sessionID)
@@ -622,7 +663,7 @@ export default Plugin.define({
             // Check if this is an auto session. In-memory tracking counts too:
             // after a cross-provider switch the session model is no longer an
             // OpenCode model, but the session is still auto-managed.
-            const isAutoSession = autoSessions.has(sessionID) || sessionUsesAuto(session)
+            const isAutoSession = autoSessions.has(sessionID) || sessionUsesAuto(sessionID, session)
 
             if (!isAutoSession) return
 
@@ -703,7 +744,9 @@ export default Plugin.define({
         "experimental.model.resolve",
         async (event: any) => {
           try {
-            if (!isAuto(event.model) && !isLikelyAutoResolved(event.model)) return
+            // Only redirect requests for auto sessions or models the plugin
+            // routed; a manually selected model is used as-is.
+            if (!isAuto(event.model) && !hasRouteMark(String(event.sessionID), event.model)) return
             if (cachedModels.length === 0) {
               try {
                 await fetchModels()
@@ -760,8 +803,15 @@ export default Plugin.define({
           autoSessions.add(sessionID)
           debugLog("auto selected", sessionID)
         } else {
+          // The user (or another client) picked a model: respect it until they
+          // change it. Drop the persisted route mark so the plugin never
+          // re-manages this session. Only the instance that was managing the
+          // session clears the mark, so instances cannot erase marks written
+          // by another instance's own switch.
+          const managed = autoSessions.has(sessionID) || routes.has(sessionID)
           autoSessions.delete(sessionID)
           routes.delete(sessionID)
+          if (managed) clearRouteMark(sessionID)
           debugLog("auto disabled (manual switch)", sessionID, key)
         }
         return
