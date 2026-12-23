@@ -45,65 +45,148 @@ const sameModel = (a: AnyModel | AnyRef | undefined | null, b: AnyModel | AnyRef
 const isAuto = (model: AnyModel | AnyRef | undefined | null): boolean => sameModel(model, AUTO_REF)
 
 // Route marks remember which sessions the plugin itself routed to a concrete
-// model. They persist across restarts and are shared by every plugin instance
-// (one per location) through a small state file. A session is only managed
-// while it sits on a model the plugin routed it to (or on "auto"/the config
-// default), so a model the user picks manually in /models is never touched.
+// model. Selections remember which sessions had a model deliberately chosen
+// for them via /models (a session.model.selected event from a user/client
+// action, never from the plugin's own switchTo). Both persist across restarts
+// and are shared by every plugin instance (one per location) through a small
+// state file. A session is only managed while it sits on a model the plugin
+// routed it to (or on "auto"/the config default), so a model the user picks
+// manually in /models is never touched.
 const MARK_TTL = 30 * 24 * HOUR
 const MARK_MAX_ENTRIES = 500
 
 const stateDir = `${homedir()}/.local/state/opencode/auto-router`
 const stateFile = `${stateDir}/route-marks.json`
+// Shared TUI client state: the most recent model picked in any OpenCode
+// client on this machine. Used to recognise models the TUI copies into new
+// sessions at creation time (its /new passes the active model in the create
+// payload, which fires no session.model.selected event).
+const clientModelFile = `${homedir()}/.local/state/opencode/model.json`
+
+// Expected switches are published to the shared state file so that every
+// plugin instance (one per location) recognises the resulting
+// session.model.selected event as the plugin's own switch instead of a
+// manual pick. Short TTL; pruned on every read.
+const EXPECTED_TTL = 15_000
 
 type RouteMark = { key: string; at: number }
+type RouterState = {
+  marks?: Record<string, RouteMark>
+  selections?: Record<string, RouteMark>
+  expected?: Record<string, number>
+}
 
-const readMarks = (): Record<string, RouteMark> => {
+const prune = (map: unknown): Record<string, RouteMark> => {
+  const out: Record<string, RouteMark> = {}
+  if (!map || typeof map !== "object") return out
+  const cutoff = Date.now() - MARK_TTL
+  for (const [sessionID, mark] of Object.entries(map as Record<string, any>)) {
+    if (mark && typeof mark.key === "string" && Number(mark.at) >= cutoff) {
+      out[sessionID] = { key: mark.key, at: Number(mark.at) }
+    }
+  }
+  return out
+}
+
+const readState = (): RouterState => {
   try {
     const raw = JSON.parse(readFileSync(stateFile, "utf8"))
-    const source =
-      raw && typeof raw === "object" && raw.marks && typeof raw.marks === "object" ? raw.marks : {}
-    const cutoff = Date.now() - MARK_TTL
-    const marks: Record<string, RouteMark> = {}
-    for (const [sessionID, mark] of Object.entries(source as Record<string, any>)) {
-      if (mark && typeof mark.key === "string" && Number(mark.at) >= cutoff) {
-        marks[sessionID] = { key: mark.key, at: Number(mark.at) }
+    if (!raw || typeof raw !== "object") return {}
+    const expected: Record<string, number> = {}
+    if (raw.expected && typeof raw.expected === "object") {
+      const cutoff = Date.now() - EXPECTED_TTL
+      for (const [k, at] of Object.entries(raw.expected as Record<string, any>)) {
+        if (typeof at === "number" && at >= cutoff) expected[k] = at
       }
     }
-    return marks
+    return { marks: prune(raw.marks), selections: prune(raw.selections), expected }
   } catch {
     return {}
   }
 }
 
-const writeMarks = (marks: Record<string, RouteMark>) => {
+const writeState = (state: RouterState) => {
   try {
     mkdirSync(stateDir, { recursive: true })
-    const newest = Object.entries(marks)
-      .sort((a, b) => b[1].at - a[1].at)
-      .slice(0, MARK_MAX_ENTRIES)
-    writeFileSync(stateFile, JSON.stringify({ marks: Object.fromEntries(newest) }))
+    const cap = (map: Record<string, RouteMark>) =>
+      Object.fromEntries(
+        Object.entries(map)
+          .sort((a, b) => b[1].at - a[1].at)
+          .slice(0, MARK_MAX_ENTRIES),
+      )
+    writeFileSync(
+      stateFile,
+      JSON.stringify({
+        marks: cap(state.marks ?? {}),
+        selections: cap(state.selections ?? {}),
+        expected: state.expected ?? {},
+      }),
+    )
   } catch {}
 }
 
 const setRouteMark = (sessionID: string, key: string) => {
-  const marks = readMarks()
-  marks[sessionID] = { key, at: Date.now() }
-  writeMarks(marks)
+  const state = readState()
+  state.marks = state.marks ?? {}
+  state.marks[sessionID] = { key, at: Date.now() }
+  writeState(state)
   debugLog("mark set", sessionID, key)
 }
 
 const clearRouteMark = (sessionID: string) => {
-  const marks = readMarks()
-  if (!(sessionID in marks)) return
-  delete marks[sessionID]
-  writeMarks(marks)
+  const state = readState()
+  if (!state.marks || !(sessionID in state.marks)) return
+  delete state.marks[sessionID]
+  writeState(state)
   debugLog("mark cleared", sessionID)
 }
 
 const hasRouteMark = (sessionID: string, model: AnyModel | AnyRef | undefined | null): boolean => {
   if (!sessionID || !model || !model.providerID || !model.id) return false
-  const mark = readMarks()[sessionID]
+  const mark = readState().marks?.[sessionID]
   return !!mark && mark.key === keyOf(model)
+}
+
+const recordSelection = (sessionID: string, key: string) => {
+  const state = readState()
+  state.selections = state.selections ?? {}
+  state.selections[sessionID] = { key, at: Date.now() }
+  writeState(state)
+  debugLog("selection recorded", sessionID, key)
+}
+
+const hasSelection = (sessionID: string): boolean => {
+  if (!sessionID) return false
+  return !!readState().selections?.[sessionID]
+}
+
+// Published by switchTo BEFORE the model switch so every plugin instance can
+// recognise the resulting session.model.selected event as the plugin's own.
+const setExpectedSwitch = (sessionID: string, key: string) => {
+  const state = readState()
+  state.expected = state.expected ?? {}
+  state.expected[`${sessionID}|${key}`] = Date.now()
+  writeState(state)
+}
+
+const isExpectedSwitchFresh = (sessionID: string, key: string): boolean => {
+  if (!sessionID || !key) return false
+  const at = readState().expected?.[`${sessionID}|${key}`]
+  return typeof at === "number" && Date.now() - at < EXPECTED_TTL
+}
+
+// The most recent model picked in any OpenCode client on this machine, or
+// null when unavailable. The inherited-model rule stays inactive without it,
+// which fails safe toward respecting explicitly set models.
+const recentPickKey = (): string | null => {
+  try {
+    const j = JSON.parse(readFileSync(clientModelFile, "utf8"))
+    const first = Array.isArray(j?.recent) ? j.recent[0] : null
+    if (first && first.providerID && first.modelID) return `${first.providerID}/${first.modelID}`
+    return null
+  } catch {
+    return null
+  }
 }
 
 const listModels = (result: any): AnyModel[] => {
@@ -441,6 +524,10 @@ export default Plugin.define({
 
     const switchTo = async (sessionID: string, ref: AnyRef) => {
       expectSwitch(sessionID, ref)
+      // Publish the expectation to the shared state file BEFORE the switch so
+      // other plugin instances recognise the resulting event as the plugin's
+      // own instead of a manual pick.
+      setExpectedSwitch(sessionID, keyOf(ref))
       try {
         await ctx.session.switchModel({ sessionID, model: { providerID: ref.providerID, id: ref.id } })
         // Persist the routing decision so the session stays managed across
@@ -450,6 +537,19 @@ export default Plugin.define({
       } catch (error) {
         forgetExpected(sessionID, ref)
         throw error
+      }
+    }
+
+    // A session is "new" when its history holds no assistant message yet,
+    // i.e. the incoming prompt is its first one. Fail-safe: on any error the
+    // session counts as established and is left alone.
+    const isNewSession = async (sessionID: string): Promise<boolean> => {
+      try {
+        const result: any = await ctx.session.context({ sessionID })
+        const messages = Array.isArray(result) ? result : result?.data ?? []
+        return !messages.some((m: any) => m?.type === "assistant")
+      } catch {
+        return false
       }
     }
 
@@ -620,6 +720,29 @@ export default Plugin.define({
               routes.delete(sessionID)
               return
             }
+          }
+
+          // The TUI's /new copies this machine's most recent model pick into
+          // new sessions in the create payload, which fires no
+          // session.model.selected event — so an inherited model looks like a
+          // deliberate one. For a brand-new top-level session whose model
+          // matches that recent pick and was never deliberately chosen for
+          // the session, treat it as inherited and take over routing, so
+          // every new session behaves like an auto-default one. Models set
+          // explicitly elsewhere (CLI --model, API) that don't match the
+          // recent pick are left alone.
+          if (
+            !autoSessions.has(sessionID) &&
+            session.model &&
+            !isAuto(session.model) &&
+            !hasRouteMark(sessionID, session.model) &&
+            !hasSelection(sessionID) &&
+            !session.parentID &&
+            recentPickKey() === keyOf(session.model) &&
+            (await isNewSession(sessionID))
+          ) {
+            autoSessions.add(sessionID)
+            debugLog("new session: inherited model, taking over", sessionID, keyOf(session.model))
           }
 
           if (!autoSessions.has(sessionID)) return
@@ -798,16 +921,21 @@ export default Plugin.define({
       if (event.type === "session.model.selected") {
         if (!sessionID) return
         const key = keyOf(data.model)
-        if (consumeExpected(sessionID, key)) return
+        // The owning instance consumes its in-memory expectation; every other
+        // instance sees the shared one and stays out of the way.
+        if (consumeExpected(sessionID, key) || isExpectedSwitchFresh(sessionID, key)) return
         if (isAuto(data.model)) {
           autoSessions.add(sessionID)
           debugLog("auto selected", sessionID)
         } else {
           // The user (or another client) picked a model: respect it until they
-          // change it. Drop the persisted route mark so the plugin never
-          // re-manages this session. Only the instance that was managing the
-          // session clears the mark, so instances cannot erase marks written
-          // by another instance's own switch.
+          // change it. Record the deliberate selection (persisted, ungated so
+          // every instance sees it) so the inherited-model rule never
+          // overrides a pick the user made for this session. Also drop the
+          // persisted route mark so the plugin never re-manages the session;
+          // only the instance that was managing it clears the mark, so
+          // instances cannot erase marks written by another instance's switch.
+          recordSelection(sessionID, key)
           const managed = autoSessions.has(sessionID) || routes.has(sessionID)
           autoSessions.delete(sessionID)
           routes.delete(sessionID)
