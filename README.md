@@ -101,6 +101,40 @@ curl -fsSL https://raw.githubusercontent.com/kathirr007/dotfiles-kathirr007/main
 ./scripts/setup-opencode-auto-router.sh
 ```
 
+### Android (root) — Private Space Quick Settings toggle
+
+Single self-contained script (APK embedded, no build needed) for any rooted
+AOSP phone with **Android 15+ and Private Space**. It checks whether the ROM
+supports Private Space and whether Private Space has been created (printing
+clear setup instructions if not), installs the app, grants both required
+permissions, and adds the **Private Space** tile to Quick Settings while
+keeping your existing tiles. Unlock uses the normal fingerprint/PIN prompt
+and only unlocks Private Space — it does not open the Private Space screen.
+
+**Remote one-liner (phone, root):**
+
+```bash
+su -c 'curl -fsSL https://raw.githubusercontent.com/kathirr007/dotfiles-kathirr007/main/scripts/setup-private-space-toggle.sh | sh'
+```
+
+**From a local clone, or script already copied to Download:**
+
+```bash
+su -c 'sh /sdcard/Download/setup-private-space-toggle.sh'
+```
+
+From Termux the script can also self-elevate with `su`:
+
+```bash
+sh scripts/setup-private-space-toggle.sh
+```
+
+**Requires:** Android 15+ (API 35+) AOSP ROM with Private Space, root access,
+and Private Space already created (Settings → Security & privacy → Private
+Space → Set up Private Space). If the ROM lacks the feature or Private Space
+hasn't been set up yet, the script explains why and makes no changes. Safe to
+run again (idempotent).
+
 ### Android (Termux, root) — Play Integrity + Intune fix
 
 **From a local clone**
@@ -295,6 +329,7 @@ chezmoi update   # pulls git changes, applies templates, auto-decrypts .age file
 | `scripts/setup-opencode-auto-router.sh` | Linux/macOS/Termux | Adds "Auto (free)" model to OpenCode — routes each prompt to best zero-cost model (opencode/* + nvidia/*) with fallback on rate limits/errors (`curl \| bash`) |
 | `scripts/playintegrity-fix.sh` | Android (Termux, root) | Play Integrity STRONG + Intune compliance fixer — installs/updates TEESimulator (+canary for RKP keyboxes), refreshes keybox + Pixel fingerprint, covers work-profile apps, fixes HMA-OSS scope blocking the Company Portal broker, clears verdict caches, installs keybox auto-rotation watchdog. Idempotent/resumable; reboot-and-rerun when prompted. `--dry-run` previews, `--cleanup` deletes orphans/expired backups |
 | `scripts/android-3vpn-coexist.sh` | Android (Termux, root) | Run Tailscale (root daemon) + Happ (main user) + Zscaler (work profile) simultaneously — auto-detects the service set (three-way with a work profile, two-way Tailscale+Happ without one; `WORK_PROFILE_ID`/`DISABLE_ZSCALER` override), fixes the CGNAT overlap (rule 450/table 1051 carves Zscaler's 100.64/16 to its tunnel while tailnet /32s stay on ts0), keeps tailscaled's main-table default on the physical network so Happ can't trap it, and verifies with per-UID route probes (representative proxied UIDs from each agent's ranges). Modes: `check [--strict]` (LIMITED without root), `apply`, `watch`, `install` (service.d boot hook), `uninstall`, `boot`. Root required except limited check |
+| `scripts/setup-private-space-toggle.sh` | Android (root, AOSP 15+) | One-file setup (APK embedded) for the Private Space Quick Settings toggle — detects whether the ROM has Private Space and whether it's set up (with clear instructions if not), installs the app, grants `INTERACT_ACROSS_USERS` + `MODIFY_QUIET_MODE`, and adds the tile while preserving existing QS tiles. Unlock uses normal fingerprint/PIN and does not open Private Space UI. Idempotent (`curl \| sh`) |
 
 **Bootstrap flags** (`bootstrap.sh`; pipe with `bash -s -- --flag`):
 
